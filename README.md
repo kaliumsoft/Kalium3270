@@ -2,9 +2,18 @@
 
 A TN3270 / TN3270E client library in Go, for 3270 mainframe sessions.
 
-**Status: unverified against real hosts.** It is tested only against fake hosts
-written from the RFCs. It has not been run against z/OS, z/VM, Hercules or
-compared with x3270.
+**Status: early.** Logon, TSO and the ISPF menu work against MVS 3.8j TK5 on
+Hercules, over classic TN3270 without TLS. TN3270E and TLS are tested only
+against fake hosts written from the RFCs. It has not been run against z/OS or
+z/VM.
+
+## Screens
+
+MVS 3.8j TK5, as received by this library and rendered to an image:
+
+![TK5 logon screen](docs/tk5-logon.png)
+
+![ISPF primary option menu on TK5](docs/tk5-ispf.png)
 
 **Security: without TLS everything, passwords included, crosses the network in
 plain text.** Use TLS whenever the host offers it. Certificates are verified
