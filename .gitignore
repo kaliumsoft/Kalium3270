@@ -1,0 +1,5 @@
+*.test
+*.out
+*.prof
+cmd/k3270/k3270
+/k3270

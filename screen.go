@@ -1,0 +1,294 @@
+package kalium3270
+
+import (
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/encoding/charmap"
+)
+
+// Color is a 3270 extended color.
+type Color uint8
+
+// Extended colors. ColorDefault means the host did not choose one.
+const (
+	ColorDefault Color = iota
+	ColorBlue
+	ColorRed
+	ColorPink
+	ColorGreen
+	ColorTurquoise
+	ColorYellow
+	ColorWhite
+	ColorBlack
+	ColorDeepBlue
+	ColorOrange
+	ColorPurple
+	ColorPaleGreen
+	ColorPaleTurquoise
+	ColorGrey
+	ColorBrightWhite
+)
+
+// Highlight is a 3270 extended highlighting value.
+type Highlight uint8
+
+// Highlighting values.
+const (
+	HighlightNone Highlight = iota
+	HighlightBlink
+	HighlightReverse
+	HighlightUnderline
+)
+
+// Cell is one screen position.
+type Cell struct {
+	Rune       rune // never a control character; ' ' for nulls, attributes and hidden text
+	Color      Color
+	Background Color
+	Highlight  Highlight
+
+	FieldStart bool // the position holds a field attribute
+	// The rest describe the field containing the cell; all false on unformatted screens.
+	Protected   bool
+	Numeric     bool
+	Hidden      bool
+	Intensified bool
+	Modified    bool
+}
+
+// Lock is the keyboard state.
+type Lock uint8
+
+// Keyboard states.
+const (
+	Unlocked      Lock = iota
+	LockSystem         // waiting for the host
+	LockProtected      // operator error: input into a protected position (Reset clears)
+	LockNumeric        // operator error: non-numeric input into a numeric field (Reset clears)
+	LockOverflow       // operator error: no room to insert into the field (Reset clears)
+)
+
+// Screen is a snapshot of the display.
+type Screen struct {
+	Rows, Cols int
+	Cells      []Cell // row-major, Rows*Cols
+	Cursor     int    // index into Cells
+	Formatted  bool
+	Lock       Lock
+	Insert     bool   // insert mode is on
+	Alarms     uint64 // increments each time the host sounds the alarm
+}
+
+// At returns the cell at a zero-based row and column.
+func (s Screen) At(row, col int) Cell { return s.Cells[row*s.Cols+col] }
+
+// Text returns the screen as Rows lines separated by newlines.
+func (s Screen) Text() string {
+	var b strings.Builder
+	for i, c := range s.Cells {
+		if i > 0 && i%s.Cols == 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteRune(c.Rune)
+	}
+	return b.String()
+}
+
+// Field attribute bits.
+const (
+	faProtected = 0x20
+	faNumeric   = 0x10
+	faDisplay   = 0x0c // both bits set: non-display
+	faIntense   = 0x08
+	faMDT       = 0x01
+)
+
+// cell is a buffer position. On a field attribute, fg/bg/hl are the field's.
+type cell struct {
+	ch         byte // EBCDIC
+	ge         bool // ch is from the graphic escape set (CP310)
+	isFA       bool
+	fa         byte
+	fg, bg, hl byte // raw extended attribute values, 0 = default
+}
+
+type screen struct {
+	cp               *charmap.Charmap
+	buf              []cell
+	rows, cols       int
+	maxRows, maxCols int // alternate size of the model
+	cursor           int
+	lock             Lock
+	aid              byte
+	insert           bool
+	alarms           uint64
+	replyMode        byte
+	replyAttrs       []byte
+	sscp             bool // SSCP-LU session active
+	sscpStart        int  // start of SSCP-LU operator input
+}
+
+var modelSizes = map[int][2]int{2: {24, 80}, 3: {32, 80}, 4: {43, 80}, 5: {27, 132}}
+
+func newScreen(model int, cp *charmap.Charmap) *screen {
+	s := &screen{cp: cp, maxRows: modelSizes[model][0], maxCols: modelSizes[model][1], aid: aidNone, lock: LockSystem}
+	s.erase(false)
+	return s
+}
+
+func (s *screen) erase(alternate bool) {
+	s.rows, s.cols = 24, 80
+	if alternate {
+		s.rows, s.cols = s.maxRows, s.maxCols
+	}
+	s.buf = make([]cell, s.rows*s.cols)
+	s.cursor, s.sscp, s.sscpStart = 0, false, 0
+}
+
+func (s *screen) inc(p int) int { return (p + 1) % len(s.buf) }
+func (s *screen) dec(p int) int { return (p + len(s.buf) - 1) % len(s.buf) }
+
+// field returns the position of the attribute governing p, wrapping, or -1 if unformatted.
+func (s *screen) field(p int) int {
+	for range s.buf {
+		if s.buf[p].isFA {
+			return p
+		}
+		p = s.dec(p)
+	}
+	return -1
+}
+
+func (s *screen) protected(p int) bool {
+	f := s.field(p)
+	return f >= 0 && (f == p || s.buf[f].fa&faProtected != 0)
+}
+
+func (s *screen) isInputStart(p int) bool {
+	c := s.buf[p]
+	return c.isFA && c.fa&faProtected == 0 && !s.buf[s.inc(p)].isFA
+}
+
+// firstInput returns the first position of the first unprotected field whose
+// attribute is at or after from, wrapping, or 0 if there is none.
+func (s *screen) firstInput(from int) int {
+	p := from
+	for range s.buf {
+		if s.isInputStart(p) {
+			return s.inc(p)
+		}
+		p = s.inc(p)
+	}
+	return 0
+}
+
+// eraseUnprotected nulls unprotected positions from start up to stop, wrapping
+// (start == stop means the whole buffer), in one pass.
+func (s *screen) eraseUnprotected(start, stop int) {
+	f := s.field(start)
+	prot := f >= 0 && s.buf[f].fa&faProtected != 0
+	p := start
+	for {
+		if c := s.buf[p]; c.isFA {
+			prot = c.fa&faProtected != 0
+		} else if !prot {
+			s.buf[p] = cell{}
+		}
+		if p = s.inc(p); p == stop {
+			return
+		}
+	}
+}
+
+func (s *screen) resetMDT(unprotectedOnly bool) {
+	for i := range s.buf {
+		if c := &s.buf[i]; c.isFA && (!unprotectedOnly || c.fa&faProtected == 0) {
+			c.fa &^= faMDT
+		}
+	}
+}
+
+// Graphic escape characters (code page 310): line drawing and common symbols.
+var geRunes = map[byte]rune{
+	0x85: '│', 0x8a: '↑', 0x8b: '↓', 0x8c: '≤', 0x8d: '⌈', 0x8e: '⌊', 0x8f: '→', 0x9f: '←',
+	0xa2: '─', 0xad: '[', 0xae: '≥', 0xbd: ']', 0xbe: '≠', 0xc0: '{', 0xd0: '}',
+	0xc4: '└', 0xc5: '┌', 0xc6: '├', 0xc7: '┴', 0xd3: '┼', 0xd4: '┘', 0xd5: '┐', 0xd6: '┤', 0xd7: '┬',
+}
+
+func (s *screen) decode(c cell) rune {
+	switch {
+	case c.ge && c.ch >= 0x40:
+		if r, ok := geRunes[c.ch]; ok {
+			return r
+		}
+		return '?'
+	case c.ch == 0x1c: // DUP
+		return '*'
+	case c.ch == 0x1e: // FM
+		return ';'
+	case c.ch < 0x40:
+		return ' '
+	}
+	// The host is untrusted: control characters must never reach a renderer.
+	if r := s.cp.DecodeByte(c.ch); !unicode.IsControl(r) {
+		return r
+	}
+	return ' '
+}
+
+func colorOf(v byte) Color {
+	if v > 0xf0 {
+		return Color(v & 0x0f)
+	}
+	return ColorDefault
+}
+
+func highlightOf(v byte) Highlight {
+	switch v {
+	case 0xf1:
+		return HighlightBlink
+	case 0xf2:
+		return HighlightReverse
+	case 0xf4:
+		return HighlightUnderline
+	}
+	return HighlightNone
+}
+
+func pick(a, b byte) byte {
+	if a != 0 {
+		return a
+	}
+	return b
+}
+
+func (s *screen) snapshot() Screen {
+	out := Screen{Rows: s.rows, Cols: s.cols, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
+	var fa cell
+	if f := s.field(len(s.buf) - 1); f >= 0 {
+		fa, out.Formatted = s.buf[f], true
+	}
+	for i, c := range s.buf {
+		if c.isFA {
+			fa = c
+		}
+		o := &out.Cells[i]
+		o.Rune = ' '
+		o.Color = colorOf(pick(c.fg, fa.fg))
+		o.Background = colorOf(pick(c.bg, fa.bg))
+		o.Highlight = highlightOf(pick(c.hl, fa.hl))
+		o.FieldStart = c.isFA
+		if out.Formatted {
+			o.Protected = fa.fa&faProtected != 0
+			o.Numeric = fa.fa&faNumeric != 0
+			o.Hidden = fa.fa&faDisplay == faDisplay
+			o.Intensified = fa.fa&faDisplay == faIntense
+			o.Modified = fa.fa&faMDT != 0
+		}
+		if !c.isFA && !o.Hidden {
+			o.Rune = s.decode(c)
+		}
+	}
+	return out
+}
