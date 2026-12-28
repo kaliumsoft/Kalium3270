@@ -108,4 +108,10 @@ sequence. A key typed within that time counts as Alt+key.
 
 ## License
 
-AGPL-3.0. See [LICENSE](LICENSE).
+Kalium3270 is dual licensed:
+
+- [AGPL-3.0](LICENSE), free of charge, including for commercial use that
+  complies with its terms.
+- A [commercial license](COMMERCIAL.md), for use without the AGPL obligations.
+
+Contributions need the [contributor agreement](CLA.md).
