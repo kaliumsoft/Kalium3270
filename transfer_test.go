@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -350,4 +351,32 @@ func TestCUTWire(t *testing.T) {
 	}
 	s.Close()
 	<-done
+}
+
+// failWriteConn is a net.Conn whose writes always fail, used to prove that a
+// failed StartTransfer leaves the screen untouched.
+type failWriteConn struct{ net.Conn }
+
+func (failWriteConn) Write([]byte) (int, error)        { return 0, errors.New("conn write failed") }
+func (failWriteConn) SetWriteDeadline(time.Time) error { return nil }
+
+func TestStartTransferSendFailureKeepsScreen(t *testing.T) {
+	s := &Session{
+		screen:  newTest(t, cat(cmdEW, 2, orderSF, 0x40, sba(4), "KEEP", sba(10), orderSF, 0x60)),
+		updates: make(chan struct{}, 1),
+		conn:    failWriteConn{},
+	}
+	s.screen.lock = Unlocked
+	before := s.Snapshot().Text()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.StartTransfer(ctx, TransferConfig{HostFile: "'USER.DATA'", Destination: io.Discard}); err == nil {
+		t.Fatal("expected send failure")
+	}
+	if s.transfer != nil {
+		t.Fatal("transfer not cleared on failure")
+	}
+	if got := s.Snapshot().Text(); got != before {
+		t.Fatalf("screen changed on failed transfer: %q, want %q", got, before)
+	}
 }

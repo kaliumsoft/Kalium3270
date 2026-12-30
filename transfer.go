@@ -159,7 +159,6 @@ func (s *Session) StartTransfer(ctx context.Context, cfg TransferConfig) (*Trans
 	if cfg.Source != nil {
 		t.source = bufio.NewReader(cfg.Source)
 	}
-	s.screen, s.transfer = &sc, t
 	s.keys, s.keyBytes = nil, 0
 	s.mu.Unlock()
 	if err := s.sendLocked([]byte{dt3270, 0, 0}, out); err != nil {
@@ -167,6 +166,9 @@ func (s *Session) StartTransfer(ctx context.Context, cfg TransferConfig) (*Trans
 		s.retireTransfer(t)
 		return nil, err
 	}
+	s.mu.Lock()
+	s.screen, s.transfer = &sc, t
+	s.mu.Unlock()
 	go func() {
 		select {
 		case <-ctx.Done():
