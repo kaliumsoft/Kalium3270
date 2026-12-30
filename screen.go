@@ -47,6 +47,7 @@ type Cell struct {
 	Color      Color
 	Background Color
 	Highlight  Highlight
+	Underline  bool // the glyph itself is underlined (APL alphabetics)
 
 	FieldStart bool // the position holds a field attribute
 	// The rest describe the field containing the cell; all false on unformatted screens.
@@ -67,11 +68,13 @@ const (
 	LockProtected      // operator error: input into a protected position (Reset clears)
 	LockNumeric        // operator error: non-numeric input into a numeric field (Reset clears)
 	LockOverflow       // operator error: no room to insert into the field (Reset clears)
+	LockInput          // a queued key could not be applied (Reset clears)
 )
 
 // Screen is a snapshot of the display.
 type Screen struct {
 	Rows, Cols int
+	NVT        bool   // the host is using a text-mode Telnet session
 	Cells      []Cell // row-major, Rows*Cols
 	Cursor     int    // index into Cells
 	Formatted  bool
@@ -107,43 +110,52 @@ const (
 // cell is a buffer position. On a field attribute, fg/bg/hl are the field's.
 type cell struct {
 	ch         byte // EBCDIC
+	rune       rune // NVT display character
 	ge         bool // ch is from the graphic escape set (CP310)
+	cs         byte // character-set attribute; zero inherits the field
 	isFA       bool
 	fa         byte
 	fg, bg, hl byte // raw extended attribute values, 0 = default
 }
 
 type screen struct {
-	cp               *charmap.Charmap
-	buf              []cell
-	rows, cols       int
-	maxRows, maxCols int // alternate size of the model
-	cursor           int
-	lock             Lock
-	aid              byte
-	insert           bool
-	alarms           uint64
-	replyMode        byte
-	replyAttrs       []byte
-	sscp             bool // SSCP-LU session active
-	sscpStart        int  // start of SSCP-LU operator input
+	cp                       *charmap.Charmap
+	buf                      []cell
+	rows, cols               int
+	maxRows, maxCols         int // configured maximum size
+	defaultRows, defaultCols int
+	altRows, altCols         int
+	nvt                      bool
+	nvtState                 nvtState
+	cursor                   int
+	lock                     Lock
+	aid                      byte
+	insert                   bool
+	alarms                   uint64
+	replyMode                byte
+	replyAttrs               []byte
+	sscp                     bool // SSCP-LU session active
+	sscpStart                int  // start of SSCP-LU operator input
 }
 
 var modelSizes = map[int][2]int{2: {24, 80}, 3: {32, 80}, 4: {43, 80}, 5: {27, 132}}
 
 func newScreen(model int, cp *charmap.Charmap) *screen {
 	s := &screen{cp: cp, maxRows: modelSizes[model][0], maxCols: modelSizes[model][1], aid: aidNone, lock: LockSystem}
+	s.defaultRows, s.defaultCols = 24, 80
+	s.altRows, s.altCols = s.maxRows, s.maxCols
 	s.erase(false)
 	return s
 }
 
 func (s *screen) erase(alternate bool) {
-	s.rows, s.cols = 24, 80
+	s.rows, s.cols = s.defaultRows, s.defaultCols
 	if alternate {
-		s.rows, s.cols = s.maxRows, s.maxCols
+		s.rows, s.cols = s.altRows, s.altCols
 	}
 	s.buf = make([]cell, s.rows*s.cols)
 	s.cursor, s.sscp, s.sscpStart = 0, false, 0
+	s.nvt, s.nvtState = false, nvtState{}
 }
 
 func (s *screen) inc(p int) int { return (p + 1) % len(s.buf) }
@@ -209,17 +221,12 @@ func (s *screen) resetMDT(unprotectedOnly bool) {
 	}
 }
 
-// Graphic escape characters (code page 310): line drawing and common symbols.
-var geRunes = map[byte]rune{
-	0x85: '│', 0x8a: '↑', 0x8b: '↓', 0x8c: '≤', 0x8d: '⌈', 0x8e: '⌊', 0x8f: '→', 0x9f: '←',
-	0xa2: '─', 0xad: '[', 0xae: '≥', 0xbd: ']', 0xbe: '≠', 0xc0: '{', 0xd0: '}',
-	0xc4: '└', 0xc5: '┌', 0xc6: '├', 0xc7: '┴', 0xd3: '┼', 0xd4: '┘', 0xd5: '┐', 0xd6: '┤', 0xd7: '┬',
-}
-
 func (s *screen) decode(c cell) rune {
 	switch {
-	case c.ge && c.ch >= 0x40:
-		if r, ok := geRunes[c.ch]; ok {
+	case c.rune != 0:
+		return c.rune
+	case (c.ge || c.cs == 0xf1) && c.ch >= 0x40:
+		if r := geRunes[c.ch]; r != 0 {
 			return r
 		}
 		return '?'
@@ -264,7 +271,7 @@ func pick(a, b byte) byte {
 }
 
 func (s *screen) snapshot() Screen {
-	out := Screen{Rows: s.rows, Cols: s.cols, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
+	out := Screen{Rows: s.rows, Cols: s.cols, NVT: s.nvt, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
 	var fa cell
 	if f := s.field(len(s.buf) - 1); f >= 0 {
 		fa, out.Formatted = s.buf[f], true
@@ -287,7 +294,11 @@ func (s *screen) snapshot() Screen {
 			o.Modified = fa.fa&faMDT != 0
 		}
 		if !c.isFA && !o.Hidden {
+			if c.cs == 0 {
+				c.cs = fa.cs
+			}
 			o.Rune = s.decode(c)
+			o.Underline = (c.ge || c.cs == 0xf1) && aplUnderlined(c.ch)
 		}
 	}
 	return out

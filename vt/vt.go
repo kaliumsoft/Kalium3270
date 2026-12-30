@@ -43,6 +43,12 @@ type session interface {
 	PA(int) error
 	Attn() error
 	SysReq() error
+	Dup() error
+	FieldMark() error
+	CursorSelect() error
+	NextWord() error
+	PreviousWord() error
+	DeleteWord() error
 }
 
 // Terminal draws a session with VT escapes (Read) and turns terminal input into
@@ -51,9 +57,11 @@ type Terminal struct {
 	s      session
 	redraw chan struct{}
 
-	mu         sync.Mutex // guards the following
-	rows, cols int        // terminal size; 0 means unknown, do not clip
-	prefix     bool       // the command prefix was typed
+	mu           sync.Mutex // guards the following
+	rows, cols   int        // terminal size; 0 means unknown, do not clip
+	prefix       bool       // the command prefix was typed
+	composing    bool
+	composeError bool
 
 	rmu     sync.Mutex // guards the reader's state
 	pending []byte
@@ -61,10 +69,11 @@ type Terminal struct {
 	started bool
 	eof     bool
 
-	wmu sync.Mutex // guards the input parser
-	in  []byte     // an incomplete key
-	esc *time.Timer
-	gen uint64 // changes on each Write, to disarm a late timer
+	wmu          sync.Mutex // guards the input parser
+	in           []byte     // an incomplete key
+	esc          *time.Timer
+	gen          uint64 // changes on each Write, to disarm a late timer
+	composeFirst rune
 	pasteState
 }
 

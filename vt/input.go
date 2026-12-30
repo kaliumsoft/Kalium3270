@@ -36,6 +36,12 @@ var commands = map[rune]func(session) error{
 	'n': session.Newline,
 	'r': session.Reset,
 	's': session.SysReq,
+	'd': session.Dup,
+	'f': session.FieldMark,
+	'l': session.CursorSelect,
+	'b': session.PreviousWord,
+	'w': session.NextWord,
+	'x': session.DeleteWord,
 }
 
 // Write handles keys, pastes and mouse reports from the terminal. Sequences may
@@ -85,6 +91,7 @@ func (t *Terminal) timeout(gen uint64) {
 
 // run performs an action. Field errors show in the status line.
 func (t *Terminal) run(f func(session) error) {
+	t.cancelCompose()
 	t.setPrefix(false)
 	_ = f(t.s)
 }
@@ -100,6 +107,10 @@ func (t *Terminal) setPrefix(on bool) (was bool) {
 }
 
 func (t *Terminal) command(r rune) {
+	if r == 'o' {
+		t.startCompose()
+		return
+	}
 	if f := commands[r]; f != nil {
 		t.run(f)
 	}
@@ -112,7 +123,10 @@ func (t *Terminal) key(b []byte) int {
 	}
 	switch c := b[0]; {
 	case c == 0x1b:
+		t.cancelCompose()
 		return t.escape(b)
+	case c == 0x17: // Ctrl+W
+		t.run(session.DeleteWord)
 	case c == '\r':
 		t.run(session.Enter)
 	case c == '\n':
@@ -122,8 +136,10 @@ func (t *Terminal) key(b []byte) int {
 	case c == 0x7f || c == 0x08:
 		t.run(session.Backspace)
 	case c == prefixKey:
+		t.cancelCompose()
 		t.setPrefix(!t.setPrefix(false))
 	case c < 0x20:
+		t.cancelCompose()
 		t.setPrefix(false)
 	default:
 		if !utf8.FullRune(b) {
@@ -131,9 +147,11 @@ func (t *Terminal) key(b []byte) int {
 		}
 		r, n := utf8.DecodeRune(b)
 		switch {
+		case t.composeKey(r):
 		case t.setPrefix(false):
 			t.command(r)
 		case r != utf8.RuneError && unicode.IsPrint(r):
+			t.cancelCompose()
 			_ = t.s.Type(string(r))
 		}
 		return n
@@ -249,7 +267,14 @@ func (t *Terminal) csi(params string, final byte) {
 		}
 	case final == '~' && n == 200:
 		t.setPrefix(false)
+		t.cancelCompose()
 		t.pasteState = pasteState{paste: true, left: len(t.s.Snapshot().Cells)}
+	case (mod == 3 || mod == 5) && (final == 'C' || final == 'D'):
+		if final == 'C' {
+			t.run(session.NextWord)
+		} else {
+			t.run(session.PreviousWord)
+		}
 	case mod > 2:
 	case final == '~' && fKeys[n] != 0:
 		t.pf(fKeys[n], mod == 2)
@@ -325,6 +350,10 @@ func (t *Terminal) pasteRune(r rune) {
 		r = ' '
 	}
 	var err error
+	if (r == '\r' || r == '\n') && t.s.Snapshot().NVT {
+		t.failed = true // A newline would submit a command in NVT mode.
+		return
+	}
 	switch {
 	case r == '\r', r == '\n' && !cr:
 		err = t.s.Newline()

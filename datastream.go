@@ -43,13 +43,14 @@ const (
 )
 
 const (
-	aidNone  = 0x60
-	aidSF    = 0x88
-	aidEnter = 0x7d
-	aidClear = 0x6d
-	aidPA1   = 0x6c
-	aidPA2   = 0x6e
-	aidPA3   = 0x6b
+	aidNone   = 0x60
+	aidSF     = 0x88
+	aidEnter  = 0x7d
+	aidClear  = 0x6d
+	aidSelect = 0x7e
+	aidPA1    = 0x6c
+	aidPA2    = 0x6e
+	aidPA3    = 0x6b
 )
 
 var pfAIDs = [24]byte{0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0x7a, 0x7b, 0x7c,
@@ -85,7 +86,7 @@ func (s *screen) apply(rec []byte) (reply []byte, err error) {
 	if len(rec) == 0 {
 		return nil, nil
 	}
-	if s.sscp {
+	if s.sscp || s.nvt {
 		s.erase(false)
 	}
 	data := rec[1:]
@@ -153,7 +154,7 @@ func (s *screen) write(data []byte) error {
 func setAttr(c *cell, typ, v byte) {
 	switch typ {
 	case xaAll:
-		c.fg, c.bg, c.hl, c.ge = 0, 0, 0, false
+		c.fg, c.bg, c.hl, c.ge, c.cs = 0, 0, 0, false, 0xf0
 	case xaHighlight:
 		c.hl = v
 	case xaForeground:
@@ -161,7 +162,7 @@ func setAttr(c *cell, typ, v byte) {
 	case xaBackground:
 		c.bg = v
 	case xaCharset:
-		c.ge = v == 0xf1
+		c.cs = v
 	case xaField:
 		c.fa = v & 0x3f
 	}
@@ -342,7 +343,7 @@ func (s *screen) appendChar(out []byte, c cell, cur *cell) []byte {
 		for _, a := range []struct {
 			typ, v byte
 			cur    *byte
-		}{{xaHighlight, c.hl, &cur.hl}, {xaForeground, c.fg, &cur.fg}, {xaBackground, c.bg, &cur.bg}} {
+		}{{xaHighlight, c.hl, &cur.hl}, {xaForeground, c.fg, &cur.fg}, {xaBackground, c.bg, &cur.bg}, {xaCharset, c.cs, &cur.cs}} {
 			if a.v != *a.cur && slices.Contains(s.replyAttrs, a.typ) {
 				*a.cur = a.v
 				out = append(out, orderSA, a.typ, a.v)
@@ -366,7 +367,7 @@ func (s *screen) readBuffer() []byte {
 			out = append(out, orderSF, code6[c.fa])
 		default:
 			pairs := []byte{xaField, code6[c.fa]}
-			for _, a := range [][2]byte{{xaHighlight, c.hl}, {xaForeground, c.fg}, {xaBackground, c.bg}} {
+			for _, a := range [][2]byte{{xaHighlight, c.hl}, {xaForeground, c.fg}, {xaBackground, c.bg}, {xaCharset, c.cs}} {
 				if a[1] != 0 {
 					pairs = append(pairs, a[0], a[1])
 				}
@@ -400,7 +401,7 @@ func (s *screen) readModified(all bool) []byte {
 			if modified = c.fa&faMDT != 0; modified {
 				out = appendAddress(append(out, orderSBA), s.inc(p))
 			}
-		} else if c.ch != 0 && (modified || !formatted) {
+		} else if c.ch != 0 && (modified || !formatted) && (all || s.aid != aidSelect) {
 			out = s.appendChar(out, c, &cur)
 		}
 	}
@@ -417,6 +418,7 @@ const (
 
 	qrSummary   = 0x80
 	qrUsable    = 0x81
+	qrCharsets  = 0x85
 	qrColor     = 0x86
 	qrHighlight = 0x87
 	qrReplyMode = 0x88
@@ -480,7 +482,7 @@ func (s *screen) structuredFields(d []byte) (reply []byte, err error) {
 			}
 			s.replyMode, s.replyAttrs = body[1], nil
 			// Keep only known types: this list is scanned for every cell read.
-			for _, a := range []byte{xaHighlight, xaForeground, xaBackground} {
+			for _, a := range []byte{xaHighlight, xaForeground, xaBackground, xaCharset} {
 				if slices.Contains(body[2:], a) {
 					s.replyAttrs = append(s.replyAttrs, a)
 				}
@@ -505,7 +507,11 @@ func (s *screen) structuredFields(d []byte) (reply []byte, err error) {
 
 // queryReply builds the Query Reply; a nil want means everything.
 func (s *screen) queryReply(want []byte) []byte {
-	codes := []byte{qrSummary, qrUsable, qrColor, qrHighlight, qrReplyMode, qrImplicit}
+	codes := []byte{qrSummary, qrUsable}
+	if s.characterSetID() != 0 {
+		codes = append(codes, qrCharsets)
+	}
+	codes = append(codes, qrColor, qrHighlight, qrReplyMode, qrImplicit)
 	u16 := func(v int) (byte, byte) { return byte(v >> 8), byte(v) }
 	wh, wl := u16(s.maxCols)
 	hh, hl := u16(s.maxRows)
@@ -518,8 +524,12 @@ func (s *screen) queryReply(want []byte) []byte {
 			0xf4, 0xf4, 0xf5, 0xf5, 0xf6, 0xf6, 0xf7, 0xf7},
 		qrHighlight: {0x04, 0x00, 0xf0, 0xf1, 0xf1, 0xf2, 0xf2, 0xf4, 0xf4},
 		qrReplyMode: {0x00, 0x01, 0x02},
-		qrImplicit:  {0x00, 0x00, 0x0b, 0x01, 0x00, 0x00, 80, 0x00, 24, wh, wl, hh, hl},
+		qrImplicit:  {0x00, 0x00, 0x0b, 0x01, 0x00, byte(s.defaultCols >> 8), byte(s.defaultCols), byte(s.defaultRows >> 8), byte(s.defaultRows), wh, wl, hh, hl},
 	}
+	id := s.characterSetID()
+	replies[qrCharsets] = []byte{0x82, 0x00, 0x09, 0x0c, 0, 0, 0, 0, 7,
+		0, 0x10, 0, byte(id >> 24), byte(id >> 16), byte(id >> 8), byte(id),
+		1, 0, 0xf1, 0x03, 0xc3, 0x01, 0x36}
 	out := []byte{aidSF}
 	add := func(code byte, body []byte) {
 		out = binary.BigEndian.AppendUint16(out, uint16(len(body)+4))
