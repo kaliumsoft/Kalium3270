@@ -2,6 +2,23 @@ package kalium3270
 
 import "encoding/binary"
 
+// nextField splits one length-prefixed field from data, validating its bounds.
+// Both the envelope preflight and the decode pass reuse this single decoder so
+// they can never disagree about which bytes belong to a transfer.
+func nextField(data []byte) (field []byte, rest []byte, err error) {
+	if len(data) < 3 {
+		return nil, nil, errData
+	}
+	n := int(binary.BigEndian.Uint16(data))
+	if n == 0 {
+		n = len(data)
+	}
+	if n < 3 || n > len(data) {
+		return nil, nil, errData
+	}
+	return data[:n], data[n:], nil
+}
+
 // process3270 is called under wmu. Caller I/O must run outside the screen mutex.
 func (s *Session) process3270(rec []byte) ([]byte, error) {
 	s.mu.Lock()
@@ -18,41 +35,29 @@ func (s *Session) process3270(rec []byte) ([]byte, error) {
 		// transfers before consuming a source block or duplicating a download.
 		requests := 0
 		for data := rec[1:]; len(data) != 0; {
-			if len(data) < 3 {
-				return nil, errData
-			}
-			n := int(binary.BigEndian.Uint16(data))
-			if n == 0 {
-				n = len(data)
-			}
-			if n < 3 || n > len(data) {
-				return nil, errData
+			field, rest, err := nextField(data)
+			if err != nil {
+				return nil, err
 			}
 			// Set Cursor (D04511) and Insert (D04711) ask for nothing; TK5 sends them with Get and Data Insert.
-			if data[2] == 0xd0 && !(n > 4 && (data[3] == 0x45 || data[3] == 0x47) && data[4] == 0x11) {
+			if field[2] == 0xd0 && !(len(field) > 4 && (field[3] == 0x45 || field[3] == 0x47) && field[4] == 0x11) {
 				requests++
 				if requests > 1 {
 					return nil, errData
 				}
 			}
-			data = data[n:]
+			data = rest
 		}
+		// Second pass decodes each field, reusing the same length decoder so the
+		// two passes cannot drift about which bytes belong to a transfer.
 		var reply []byte
 		for data := rec[1:]; len(data) != 0; {
-			if len(data) < 3 {
-				return reply, errData
+			field, rest, err := nextField(data)
+			if err != nil {
+				return reply, err
 			}
-			n := int(binary.BigEndian.Uint16(data))
-			if n == 0 {
-				n = len(data)
-			}
-			if n < 3 || n > len(data) {
-				return reply, errData
-			}
-			field := data[:n]
-			data = data[n:]
+			data = rest
 			var out []byte
-			var err error
 			if field[2] == 0xd0 {
 				if t != nil {
 					out = t.dft(field)
