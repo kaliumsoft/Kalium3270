@@ -146,7 +146,8 @@ type screen struct {
 	baseRows, baseCols, baseAltRows, baseAltCols int
 
 	validation               bool
-	resume                   int // deferred trigger cursor plus one
+	formatted                bool // any field attribute present in the buffer
+	resume                   int  // deferred trigger cursor plus one
 	page                     *mixedPage
 	cp                       *charmap.Charmap
 	buf                      []cell
@@ -189,6 +190,7 @@ func (s *screen) erase(alternate bool) {
 	s.nvt, s.nvtState = false, nvtState{}
 	s.dirty = false
 	s.validation = false
+	s.formatted = false
 	s.resume = 0
 }
 
@@ -311,10 +313,8 @@ func pick(a, b byte) byte {
 
 func (s *screen) snapshot() Screen {
 	out := Screen{Partition: s.pid, Rows: s.rows, Cols: s.cols, NVT: s.nvt, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
+	out.Formatted = s.formatted
 	var fa cell
-	if f := s.field(len(s.buf) - 1); f >= 0 {
-		fa, out.Formatted = s.buf[f], true
-	}
 	for i, c := range s.buf {
 		if c.isFA {
 			fa = c

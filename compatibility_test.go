@@ -166,6 +166,38 @@ func TestStartTLSRequired(t *testing.T) {
 	<-done
 }
 
+// TestStartTLSPrinterBeforeUpgrade verifies that no printer job is written to
+// the spool before required STARTTLS completes. The host negotiates TN3270E
+// (making in3270() true), sends a printer record, then refuses STARTTLS.
+// Dial must fail and the output writer must receive nothing.
+func TestStartTLSPrinterBeforeUpgrade(t *testing.T) {
+	var out bytes.Buffer
+	conn, done := pipe(t, func(h *host) {
+		// TN3270E printer negotiation (no Associate): in3270() becomes true
+		// once functionsDone is set.
+		h.send(tnIAC, tnDO, optTN3270E)
+		h.expect(tnIAC, tnWILL, optTN3270E)
+		h.send(sub(optTN3270E, eSend, eDeviceType))
+		h.expect(sub(optTN3270E, eDeviceType, eRequest, ascii("IBM-3287-1")))
+		h.send(sub(optTN3270E, eDeviceType, eIS, ascii("IBM-3287-1"), eConnect, ascii("PRINT01")))
+		h.expect(sub(optTN3270E, eFunctions, eRequest, []byte{0, 1, 2, 3}))
+		h.send(sub(optTN3270E, eFunctions, eIS, []byte{0, 1, 2, 3}))
+		// in3270() is now true; host sends a printer record before STARTTLS.
+		h.send(dtSCS, 0, rspAlways, 0, 1, "PRINT", 0x15, eor)
+		// Refuse STARTTLS.
+		h.send(tnIAC, tnDONT, optStartTLS)
+		io.Copy(io.Discard, h.r)
+	})
+	cfg := Config{Conn: conn, StartTLS: true, Printer: &PrinterConfig{Output: &out}}
+	if _, err := Dial(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "required STARTTLS") {
+		t.Fatalf("expected STARTTLS refusal, got %v", err)
+	}
+	if out.String() != "" {
+		t.Fatalf("printer wrote before STARTTLS completed: %q", out.String())
+	}
+	<-done
+}
+
 func TestStartTLSNoDowngrade(t *testing.T) {
 	conn, done := pipe(t, func(h *host) {
 		negotiateClassic(h)

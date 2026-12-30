@@ -159,7 +159,6 @@ func (s *Session) StartTransfer(ctx context.Context, cfg TransferConfig) (*Trans
 	if cfg.Source != nil {
 		t.source = bufio.NewReader(cfg.Source)
 	}
-	s.screen, s.transfer = &sc, t
 	s.keys, s.keyBytes = nil, 0
 	s.mu.Unlock()
 	if err := s.sendLocked([]byte{dt3270, 0, 0}, out); err != nil {
@@ -167,6 +166,9 @@ func (s *Session) StartTransfer(ctx context.Context, cfg TransferConfig) (*Trans
 		s.retireTransfer(t)
 		return nil, err
 	}
+	s.mu.Lock()
+	s.screen, s.transfer = &sc, t
+	s.mu.Unlock()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -275,13 +277,22 @@ func (t *Transfer) readData(limit int) ([]byte, error) {
 	}
 	if !t.cfg.Text {
 		b := make([]byte, limit)
-		n, err := io.ReadFull(t.source, b)
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			t.eof = true
-			err = nil
+		n := 0
+		for n < limit {
+			nn, err := t.source.Read(b[n:])
+			n += nn
+			if err == io.EOF {
+				t.eof = true
+				break
+			}
+			if err != nil {
+				t.eof = true
+				t.bytes.Add(int64(n))
+				return b[:n], err
+			}
 		}
 		t.bytes.Add(int64(n))
-		return b[:n], err
+		return b[:n], nil
 	}
 	var out []byte
 	for len(out) < limit {

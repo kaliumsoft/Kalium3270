@@ -225,7 +225,11 @@ func (s *screen) putWide(pair uint16) error {
 }
 
 // Validate edits that can shift or truncate a DBCS run before publishing them.
-func (s *screen) editMixed(fn func() error) error {
+// editMixed copies the whole buffer for rollback: a keystroke edit can break
+// DBCS shift pairing anywhere, and pairs() validates the entire buffer, so
+// there is no sub-O(n) black-box rollback without tracking modified cells.
+// Bounded by screen size (max 16,383 cells); mixed EBCDIC sessions only.
+func (s *screen) editMixed(fn func() error) error { // shortcut: full-buffer copy is the DBCS rollback cost, bounded by max screen size; mixed sessions only.
 	if s.page == nil || s.nvt {
 		return fn()
 	}

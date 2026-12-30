@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -362,5 +363,93 @@ func TestDFTNoReplyFieldSharesRecord(t *testing.T) {
 		if got, err := x.s.process3270(rec); err != nil || len(got) == 0 {
 			t.Fatalf("D0%02x11 with Get: %x %v", first, got, err)
 		}
+	}
+}
+
+// truncatedSource supplies its data and then reports truncation, simulating
+// a source that cannot deliver the full requested block.
+type truncatedSource struct {
+	data []byte
+	pos  int
+}
+
+func (s *truncatedSource) Read(p []byte) (int, error) {
+	if s.pos >= len(s.data) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := copy(p, s.data[s.pos:])
+	s.pos += n
+	return n, nil
+}
+
+func TestReadDataBinaryTruncated(t *testing.T) {
+	src := &truncatedSource{data: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}}
+	x := testTransfer(t, TransferConfig{Source: src})
+	data, err := x.readData(4096)
+	if err == nil {
+		t.Fatal("expected truncation error, got nil")
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if !bytes.Equal(data, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+		t.Fatalf("expected partial data, got %x", data)
+	}
+	if !x.eof {
+		t.Error("eof not set")
+	}
+}
+
+func TestDFTUploadTruncatedSource(t *testing.T) {
+	data := []byte{1, 2, 3, 4, 5}
+	x := testTransfer(t, TransferConfig{Source: &truncatedSource{data: data}})
+	x.dft(dftOpen("FT:DATA"))
+	x.dft([]byte{0, 5, 0xd0, 0x46, 0x11})
+	if !errors.Is(x.Err(), io.ErrUnexpectedEOF) {
+		t.Fatalf("expected truncation error to fail transfer, got %v", x.Err())
+	}
+}
+
+func TestReadDataBinaryCleanShortRead(t *testing.T) {
+	// A clean source that ends after fewer bytes than requested must succeed.
+	src := bytes.NewReader([]byte{1, 2, 3})
+	x := testTransfer(t, TransferConfig{Source: src})
+	data, err := x.readData(4096)
+	if err != nil {
+		t.Fatalf("expected success for clean short read, got %v", err)
+	}
+	if !bytes.Equal(data, []byte{1, 2, 3}) {
+		t.Fatalf("expected all data, got %x", data)
+	}
+	if !x.eof {
+		t.Error("eof not set")
+	}
+}
+
+// failWriteConn is a net.Conn whose writes always fail, used to prove that a
+// failed StartTransfer leaves the screen untouched.
+type failWriteConn struct{ net.Conn }
+
+func (failWriteConn) Write([]byte) (int, error)        { return 0, errors.New("conn write failed") }
+func (failWriteConn) SetWriteDeadline(time.Time) error { return nil }
+
+func TestStartTransferSendFailureKeepsScreen(t *testing.T) {
+	s := &Session{
+		screen:  newTest(t, cat(cmdEW, 2, orderSF, 0x40, sba(4), "KEEP", sba(10), orderSF, 0x60)),
+		updates: make(chan struct{}, 1),
+		conn:    failWriteConn{},
+	}
+	s.screen.lock = Unlocked
+	before := s.Snapshot().Text()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.StartTransfer(ctx, TransferConfig{HostFile: "'USER.DATA'", Destination: io.Discard}); err == nil {
+		t.Fatal("expected send failure")
+	}
+	if s.transfer != nil {
+		t.Fatal("transfer not cleared on failure")
+	}
+	if got := s.Snapshot().Text(); got != before {
+		t.Fatalf("screen changed on failed transfer: %q, want %q", got, before)
 	}
 }
