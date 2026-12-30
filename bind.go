@@ -1,8 +1,9 @@
 package kalium3270
 
 import (
-	"golang.org/x/text/encoding/charmap"
 	"strings"
+
+	"golang.org/x/text/encoding/charmap"
 )
 
 // BindInfo describes the last accepted BIND. A zero RU size means unspecified.

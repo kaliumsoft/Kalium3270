@@ -33,6 +33,14 @@ func TestPartitionsAndBindInfo(t *testing.T) {
 	if _, err = s.routeSF([]byte{0, 8, sfWindow, 1, 0, 4, 0, 0}); err == nil {
 		t.Fatal("outside space")
 	}
+	modify := []byte{0, 24, 0x0f, 0x0a, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 40, 0, 0, 0, 0}
+	if _, err = s.routeSF(modify); err != nil || s.Snapshot().At(3, 0).Rune != 'A' {
+		t.Fatal("resize", err)
+	}
+	modify[13] = 1
+	if _, err = s.routeSF(modify); err == nil || s.Snapshot().At(3, 0).Rune != 'A' {
+		t.Fatal("overlap")
+	}
 	if _, err = s.routeSF([]byte{0, 4, sfDestroy, 2}); err != nil || s.screen.pid != 1 {
 		t.Fatal(err)
 	}
@@ -43,4 +51,25 @@ func TestNVTRegionsAndEditing(t *testing.T) {
 	if sc := s.snapshot(); sc.Cells[0].Rune != 'A' || sc.Cells[80].Rune != 'B' || sc.Cells[160].Rune != 'C' || sc.Cells[160].Color != ColorRed {
 		t.Fatal(sc.Cells[160])
 	}
+}
+
+func FuzzViewport(f *testing.F) {
+	f.Add([]byte{0, 4, sfCreate, 1}, []byte{0, 8, sfWindow, 1, 0, 0, 0, 0})
+	f.Add([]byte{0, 10, sfCreate, 0, 0, 0, 0, 1, 0, 1}, []byte{0, 7, sfOutbound3270, 0, cmdW, 2, orderIC})
+	f.Fuzz(func(t *testing.T, a, b []byte) {
+		s := &Session{screen: newScreen(2, charmap.CodePage037)}
+		s.screen.page = pages[930]
+		for _, field := range [][]byte{a, b} {
+			if len(field) < 3 || len(field) > 4096 {
+				continue
+			}
+			if _, err := s.routeSF(field); err != nil {
+				continue
+			}
+			sc := s.Snapshot()
+			if sc.Cursor < 0 || sc.Cursor >= len(sc.Cells) {
+				t.Fatal(sc.Cursor)
+			}
+		}
+	})
 }

@@ -363,7 +363,7 @@ func (s *Session) Type(text string) error {
 	if ok, err := s.sendNVT(text); ok {
 		return err
 	}
-	return s.key(func(sc *screen) ([]byte, error) { return nil, sc.editMixed(func() error { return sc.typeText(text) }) }, len(text)+1)
+	return s.key(func(sc *screen) ([]byte, error) { return sc.enterText(text) }, len(text)+1)
 }
 
 // Backspace removes the character before the cursor within the field.
@@ -450,7 +450,16 @@ func (s *Session) Right() error {
 
 // SetCursor moves to a zero-based row and column.
 func (s *Session) SetCursor(row, col int) error {
-	return s.do(func(sc *screen) error { return sc.setCursor(row, col) })
+	return s.do(func(sc *screen) error {
+		if sc.explicit {
+			v := sc.view
+			if row < v.top || row >= v.top+v.rows || col < v.left || col >= v.left+v.cols {
+				return ErrRange
+			}
+			row, col = row-v.top+v.row, col-v.left+v.col
+		}
+		return sc.setCursor(row, col)
+	})
 }
 
 // Reset unlocks the keyboard and leaves insert mode.

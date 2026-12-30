@@ -42,7 +42,7 @@ func (s *Session) Wait(ctx context.Context, predicate func(Screen) bool) (Screen
 
 // Region extracts a rectangle in host positions, blanking clipped pairs.
 func (sc Screen) Region(row, col, rows, cols int) (string, error) {
-	if rows <= 0 || cols <= 0 || row < 0 || col < 0 || row > sc.Rows-rows || col > sc.Cols-cols {
+	if !sc.validGrid() || rows <= 0 || cols <= 0 || row < 0 || col < 0 || row > sc.Rows-rows || col > sc.Cols-cols {
 		return "", ErrRange
 	}
 	var b strings.Builder
@@ -64,7 +64,7 @@ func (sc Screen) Region(row, col, rows, cols int) (string, error) {
 
 // FieldText reads the field at row,col, including fields wrapping past address zero.
 func (sc Screen) FieldText(row, col int) (string, error) {
-	if row < 0 || row >= sc.Rows || col < 0 || col >= sc.Cols {
+	if !sc.validGrid() || row < 0 || row >= sc.Rows || col < 0 || col >= sc.Cols {
 		return "", ErrRange
 	}
 	if !sc.Formatted {
@@ -122,6 +122,9 @@ func (m Macro) Run(ctx context.Context, s *Session) error {
 
 // Key adapts a method expression such as (*Session).Enter.
 func Key(f func(*Session) error) Action {
+	if f == nil {
+		return nil
+	}
 	return func(_ context.Context, s *Session) error { return f(s) }
 }
 func Text(text string) Action {

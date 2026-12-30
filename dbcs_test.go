@@ -2,8 +2,9 @@ package kalium3270
 
 import (
 	"bytes"
-	"golang.org/x/text/encoding/charmap"
 	"testing"
+
+	"golang.org/x/text/encoding/charmap"
 )
 
 func TestMixedPages(t *testing.T) {
@@ -27,6 +28,9 @@ func TestMixedPages(t *testing.T) {
 		if !bytes.Equal(s.readBuffer()[5:10], data[5:]) {
 			t.Fatal(tc.id, "readback")
 		}
+		if _, err := s.apply([]byte{cmdW, 2, orderSBA, 0x40, 0xc3, tc.b}); err != nil || s.buf[3].pair != DBCSTrail {
+			t.Fatal("partial pair", err)
+		}
 		s.cursor = 1
 		if err := s.typeText(tc.text + tc.text + "A"); err != nil {
 			t.Fatal(tc.id, err)
@@ -47,6 +51,21 @@ func TestMixedPages(t *testing.T) {
 		}
 		if _, err := s.apply([]byte{cmdEW, 2, orderSFE, 2, xaField, faDisplay, xaCharset, 0xf8, tc.a, tc.b, orderSF, 0}); err != nil || s.snapshot().Cells[1].Rune != ' ' {
 			t.Fatal("hidden", err)
+		}
+		if _, err := s.apply([]byte{cmdEW, 2, orderSFE, 2, xaField, 0, xaCharset, 0xf8, orderIC, 0, 0, 0, 0, orderSF, faProtected}); err != nil {
+			t.Fatal("fixed", err)
+		}
+		if err := s.typeText(tc.text + tc.text); err != nil || s.snapshot().At(0, 3).Rune != []rune(tc.text)[0] {
+			t.Fatal(tc.id, err)
+		}
+		if _, err := s.apply([]byte{cmdEW, 2, orderSBA, 0xc1, 0x4e, so, tc.a, tc.b, si}); err != nil || s.snapshot().At(0, 79).DBCS != DBCSLead || s.snapshot().At(1, 0).DBCS != DBCSTrail {
+			t.Fatal("wrap", err)
+		}
+		if _, err := s.apply([]byte{cmdEW, 2, orderSF, 0, orderIC, 0, 0, 0, orderSF, faProtected}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.typeText(tc.text); err != ErrOverflow || s.buf[1].ch != 0 || !s.buf[4].isFA {
+			t.Fatal("overflow", err)
 		}
 	}
 }

@@ -23,7 +23,7 @@ func (s *screen) editable() error {
 	if s.lock != Unlocked {
 		return ErrLocked
 	}
-	if s.sscp && s.cursor < s.sscpStart || s.protected(s.cursor) {
+	if (s.sscp && s.cursor < s.sscpStart) || s.protected(s.cursor) {
 		s.lock = LockProtected
 		return ErrProtected
 	}
@@ -38,6 +38,27 @@ func (s *screen) setMDT(p int) {
 	} else {
 		s.dirty = true
 	}
+}
+
+// Multi-character input can cross a validation boundary before the last rune.
+func (s *screen) enterText(text string) ([]byte, error) {
+	if !s.validation {
+		return nil, s.editMixed(func() error { return s.typeText(text) })
+	}
+	for len(text) > 0 {
+		_, n := utf8.DecodeRuneInString(text)
+		if text[0] >= 'A' && text[0] <= 'Z' && strings.HasPrefix(text[n:], "\u0332") {
+			n += len("\u0332")
+		}
+		out, err := s.checkedKey(func(sc *screen) ([]byte, error) {
+			return nil, sc.editMixed(func() error { return sc.typeText(text[:n]) })
+		})
+		if out != nil || err != nil {
+			return out, err
+		}
+		text = text[n:]
+	}
+	return nil, nil
 }
 
 func (s *screen) typeText(text string) error {
@@ -143,6 +164,11 @@ func (s *screen) delete() error {
 	}
 	ps := s.fieldEnd()
 	count := 1
+	if s.page != nil && s.buf[s.cursor].ch == si {
+		s.cursor = s.dec(s.cursor)
+		s.alignCursor()
+		return s.delete()
+	}
 	if s.buf[s.cursor].pair == DBCSLead {
 		count = 2
 		if s.buf[s.dec(s.cursor)].ch == so && len(ps) >= 3 && s.buf[ps[2]].ch == si {

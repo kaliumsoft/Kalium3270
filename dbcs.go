@@ -103,7 +103,7 @@ func (s *screen) pairs() error {
 			continue
 		}
 		wide := pick(c.cs, field) == 0xf8
-		if c.ch == so || c.ch == si {
+		if !c.ge && (c.ch == so || c.ch == si) {
 			if wide || lead >= 0 || shifted == (c.ch == so) {
 				return errData
 			}
@@ -175,13 +175,28 @@ func (s *screen) putWide(pair uint16) error {
 	} else if !fixed {
 		seq[0].cs, seq[1].cs = old.cs, old.cs
 	}
-	ps := s.fieldEnd()
+	ps := make([]int, 0, len(seq))
+	for q := p; len(ps) < len(seq) && len(ps) < len(s.buf) && !s.buf[q].isFA; q = s.inc(q) {
+		ps = append(ps, q)
+		if f < 0 && q == len(s.buf)-1 {
+			break
+		}
+	}
 	if len(ps) < len(seq) {
 		s.lock = LockOverflow
 		return ErrOverflow
 	}
+	// Overwrite can be rolled back with only the cells touched. Insertion
+	// shifts the suffix and needs a complete copy.
 	save := *s
-	s.buf = append([]cell(nil), s.buf...)
+	var prior [4]cell
+	if s.insert {
+		s.buf = append([]cell(nil), s.buf...)
+	} else {
+		for i, p := range ps {
+			prior[i] = s.buf[p]
+		}
+	}
 	for i, c := range seq {
 		s.cursor = ps[i]
 		if s.insert && !(i == 0 && old.ch == si) && !s.makeRoom() {
@@ -191,15 +206,21 @@ func (s *screen) putWide(pair uint16) error {
 		}
 		s.buf[s.cursor] = c
 	}
-	s.setMDT(p)
 	if len(seq) == 2 {
 		s.advance()
 	}
 	if err := s.pairs(); err != nil {
 		*s = save
+		if !s.insert {
+			for i, p := range ps {
+				s.buf[p] = prior[i]
+			}
+			_ = s.pairs()
+		}
 		s.lock = LockOverflow
 		return ErrOverflow
 	}
+	s.setMDT(p)
 	return nil
 }
 

@@ -72,7 +72,7 @@ func (s *Session) process3270(rec []byte) ([]byte, error) {
 				if reply == nil {
 					reply = out
 				} else {
-					if reply[0] != aidSF || out[0] != aidSF || len(reply)+len(out)-1 > maxRecord {
+					if reply[0] != aidSF || out[0] != aidSF || len(reply) > 65536 || len(out) > 65536 || len(reply)+len(out)-1 > maxRecord {
 						return nil, errData
 					}
 					reply = append(reply, out[1:]...)

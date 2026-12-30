@@ -42,6 +42,9 @@ func (s *screen) checkedKey(fn func(*screen) ([]byte, error)) ([]byte, error) {
 		return out, err
 	}
 	flags := s.buf[f].validation
+	if out != nil && (s.aid == aidClear || s.aid == aidPA1 || s.aid == aidPA2 || s.aid == aidPA3) {
+		return out, nil
+	}
 	if out == nil && s.field(s.cursor) == f {
 		return out, nil
 	}
@@ -92,9 +95,15 @@ func (s *Session) FieldEnd() error {
 			return err
 		}
 		ps := sc.inputField()
+		if len(ps) == 0 {
+			return ErrProtected
+		}
 		for i := len(ps) - 1; i >= 0; i-- {
 			if c := sc.buf[ps[i]]; c.ch != 0 && (c.ch != 0x40 || c.pair != SingleByte) {
 				sc.cursor = ps[min(i+1, len(ps)-1)]
+				if i == len(ps)-1 {
+					sc.alignCursor()
+				}
 				return nil
 			}
 		}
@@ -109,7 +118,11 @@ func (s *Session) DeleteField() error {
 		if err := sc.editable(); err != nil {
 			return err
 		}
-		sc.cursor = sc.inputField()[0]
+		ps := sc.inputField()
+		if len(ps) == 0 {
+			return ErrProtected
+		}
+		sc.cursor = ps[0]
 		return sc.eraseEOF()
 	})
 }
@@ -166,7 +179,8 @@ func (s *Session) Paste(text string, opt PasteOptions) error {
 						sc.move(1)
 						return nil, nil
 					}
-					return nil, sc.typeText(string(r))
+					sc.alignCursor()
+					return nil, sc.editMixed(func() error { return sc.typeText(string(r)) })
 				}
 				return nil, nil
 			})

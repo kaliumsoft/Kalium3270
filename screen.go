@@ -45,6 +45,7 @@ const (
 // Cell is one screen position.
 type Cell struct {
 	DBCS       DBCSState
+	Control    rune // printable diagnostic symbol for a display control
 	Rune       rune // never a control character; ' ' for nulls, attributes and hidden text
 	Color      Color
 	Background Color
@@ -96,6 +97,10 @@ type Screen struct {
 
 // At returns the cell at a zero-based row and column.
 func (s Screen) At(row, col int) Cell { return s.Cells[row*s.Cols+col] }
+
+func (s Screen) validGrid() bool {
+	return s.Cols > 0 && s.Rows > 0 && len(s.Cells)%s.Cols == 0 && len(s.Cells)/s.Cols == s.Rows
+}
 
 // Text returns the screen as Rows lines separated by newlines.
 func (s Screen) Text() string {
@@ -334,9 +339,21 @@ func (s *screen) snapshot() Screen {
 				c.cs = fa.cs
 			}
 			o.DBCS = c.pair
+			if !s.nvt && c.pair == SingleByte && !c.ge {
+				switch c.ch {
+				case 0:
+					o.Control = '·'
+				case so:
+					o.Control = '<'
+				case si:
+					o.Control = '>'
+				}
+			}
 			switch c.pair {
 			case DBCSLead:
-				o.Rune = s.page.decode(uint16(c.ch)<<8 | uint16(s.buf[s.inc(i)].ch))
+				if s.page != nil && s.buf[s.inc(i)].pair == DBCSTrail {
+					o.Rune = s.page.decode(uint16(c.ch)<<8 | uint16(s.buf[s.inc(i)].ch))
+				}
 			case DBCSTrail:
 			default:
 				o.Rune = s.decode(c)

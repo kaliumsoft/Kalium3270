@@ -183,6 +183,9 @@ func (s *screen) write(data []byte) error {
 func setAttr(c *cell, typ, v byte) {
 	switch typ {
 	case xaAll:
+		if c.isFA {
+			c.validation, c.outline, c.primed = 0, 0, false
+		}
 		c.fg, c.bg, c.hl, c.ge, c.cs = 0, 0, 0, false, 0xf0
 	case xaHighlight:
 		c.hl = v
@@ -380,10 +383,16 @@ func (s *screen) writeSSCP(d []byte) {
 		case b == 0x05:
 			s.cursor = s.cursor/s.cols*s.cols + min((s.cursor%s.cols/8+1)*8, s.cols-1)
 		case b == 0x15: // new line
-			s.cursor = (s.cursor/s.cols + 1) % s.rows * s.cols
+			s.cursor -= s.cursor % s.cols
+			s.nvtLinefeed()
 		case b >= 0x40 || b == 0:
 			s.buf[s.cursor] = cell{ch: b}
-			s.cursor = s.inc(s.cursor)
+			if s.cursor == len(s.buf)-1 {
+				s.cursor -= s.cols - 1
+				s.nvtLinefeed()
+			} else {
+				s.cursor++
+			}
 		}
 	}
 	s.sscpStart = s.cursor
@@ -582,7 +591,7 @@ func (s *screen) queryReply(want []byte) []byte {
 	if s.characterSetID() != 0 {
 		codes = append(codes, qrCharsets)
 	}
-	codes = append(codes, qrColor, qrHighlight, qrReplyMode, 0x8a, qrDDM, qrImplicit)
+	codes = append(codes, qrColor, qrHighlight, qrReplyMode, 0x8a, 0x8c, qrDDM, qrImplicit)
 	u16 := func(v int) (byte, byte) { return byte(v >> 8), byte(v) }
 	wh, wl := u16(s.maxCols)
 	hh, hl := u16(s.maxRows)
@@ -597,6 +606,7 @@ func (s *screen) queryReply(want []byte) []byte {
 		qrHighlight: {0x04, 0x00, 0xf0, 0xf1, 0xf1, 0xf2, 0xf2, 0xf4, 0xf4},
 		qrReplyMode: {0x00, 0x01, 0x02},
 		0x8a:        {7},
+		0x8c:        {0, 0x80, 1, 1, 1, 1},
 		qrDDM:       {0, 0, byte(transferBuffer >> 8), byte(transferBuffer & 255), byte(transferBuffer >> 8), byte(transferBuffer & 255), 1, 1},
 		qrImplicit:  {0x00, 0x00, 0x0b, 0x01, 0x00, byte(s.defaultCols >> 8), byte(s.defaultCols), byte(s.defaultRows >> 8), byte(s.defaultRows), wh, wl, hh, hl},
 	}

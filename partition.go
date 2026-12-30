@@ -55,7 +55,16 @@ func (s *Session) visible() Screen {
 		for i := range v.rows {
 			from := (v.row+i)*sc.Cols + v.col
 			to := (v.top+i)*out.Cols + v.left
-			copy(out.Cells[to:to+v.cols], sc.Cells[from:from+v.cols])
+			line := out.Cells[to : to+v.cols]
+			copy(line, sc.Cells[from:from+v.cols])
+			if line[0].DBCS == DBCSTrail {
+				line[0].DBCS = SingleByte
+				line[0].Rune = ' '
+			}
+			if last := &line[len(line)-1]; last.DBCS == DBCSLead {
+				last.DBCS = SingleByte
+				last.Rune = ' '
+			}
 		}
 	}
 	v := s.screen.view
@@ -92,26 +101,15 @@ func (s *Session) createPartition(b []byte) error {
 		return int(binary.BigEndian.Uint16(b[off:]))
 	}
 	h, w := num(3, dr), num(5, dc)
-	if h < 1 || w < 1 || h > 16383/w {
+	if h < 1 || w < 1 || h > 16383/w || base.page != nil && w%2 != 0 {
 		return errData
 	}
 	v := viewport{num(7, 0), num(9, 0), num(11, min(h, base.maxRows)), num(13, min(w, base.maxCols)), num(15, 0), num(17, 0)}
 	if v.rows < 1 || v.cols < 1 || v.top+v.rows > base.maxRows || v.left+v.cols > base.maxCols || v.row+v.rows > h || v.col+v.cols > w {
 		return errData
 	}
-	total := h * w
-	for id, p := range s.parts {
-		if id == b[0] {
-			continue
-		}
-		total += len(p.buf)
-		a := p.view
-		if v.top < a.top+a.rows && a.top < v.top+v.rows && v.left < a.left+a.cols && a.left < v.left+v.cols {
-			return errData
-		}
-	}
-	if total > 16383 || len(s.parts) >= maxPartitions && s.parts[b[0]] == nil {
-		return errData
+	if err := s.checkViewport(b[0], h, w, v); err != nil {
+		return err
 	}
 	p := &screen{maxRows: base.maxRows, maxCols: base.maxCols, baseRows: dr, baseCols: dc, baseAltRows: ar, baseAltCols: ac, defaultRows: h, defaultCols: w, altRows: h, altCols: w, cp: base.cp, page: base.page, nullSpace: base.nullSpace, aid: aidNone, view: v, pid: b[0], explicit: true}
 	p.erase(false)
@@ -140,12 +138,23 @@ func (p *screen) inbound(data []byte) []byte {
 	if !p.explicit || len(data) == 0 {
 		return data
 	}
-	out := binary.BigEndian.AppendUint16([]byte{aidSF}, uint16(len(data)+4))
+	// A zero structured field length extends to the end of the record.
+	n := len(data) + 4
+	if n > 65535 {
+		n = 0
+	}
+	out := binary.BigEndian.AppendUint16([]byte{aidSF}, uint16(n))
 	return append(append(out, 0x80, p.pid), data...)
 }
 
 func (s *Session) routeSF(sf []byte) ([]byte, error) {
+	if len(sf) < 3 {
+		return nil, errData
+	}
 	id, b := sf[2], sf[3:]
+	if id == 0x0f && len(b) > 0 && b[0] == 0x0a {
+		return nil, s.modifyPartition(b)
+	}
 	if id == sfEraseReset {
 		if len(b) != 1 {
 			return nil, errData
@@ -206,7 +215,7 @@ func (s *Session) routeSF(sf []byte) ([]byte, error) {
 			return nil, errData
 		}
 		v.row, v.col = r, c
-		p.cursor = max(r, min(r+v.rows-1, p.cursor/p.cols))*p.cols + max(c, min(c+v.cols-1, p.cursor%p.cols))
+		p.clampWindow()
 	case sfReadPartition:
 		if len(b) != 2 {
 			return nil, errData
@@ -217,7 +226,7 @@ func (s *Session) routeSF(sf []byte) ([]byte, error) {
 		p.aid = old
 		return p.inbound(reply), err
 	case sfOutbound3270:
-		if len(b) < 2 || !slices.Contains([]byte{cmdW, cmdEW, cmdEWA, cmdEAU}, b[1]) {
+		if len(b) < 2 || !slices.Contains([]byte{cmdW, cmdEW, cmdEWA, cmdEAU, cmdWLocal, cmdEWLocal, cmdEWALocal, cmdEAULocal}, b[1]) {
 			return nil, errData
 		}
 		out, err := p.apply(b[1:])
@@ -227,4 +236,56 @@ func (s *Session) routeSF(sf []byte) ([]byte, error) {
 		return p.structuredFields(sf)
 	}
 	return nil, nil
+}
+
+func (s *Session) checkViewport(pid byte, h, w int, v viewport) error {
+	total := h * w
+	for id, p := range s.parts {
+		if id == pid {
+			continue
+		}
+		total += len(p.buf)
+		a := p.view
+		if v.top < a.top+a.rows && a.top < v.top+v.rows && v.left < a.left+a.cols && a.left < v.left+v.cols {
+			return errData
+		}
+	}
+	if total > 16383 || len(s.parts) >= maxPartitions && s.parts[pid] == nil {
+		return errData
+	}
+
+	return nil
+}
+
+// Modify Partition changes the viewport without erasing its presentation space.
+func (s *Session) modifyPartition(b []byte) error {
+	if len(b) < 3 || len(b) > 29 || len(b)%2 != 1 || b[1] != 0 {
+		return errData
+	}
+	p := s.partition(b[2])
+	if p == nil || !p.explicit {
+		return errData
+	}
+	v := p.view
+	for i, target := range []*int{&v.top, &v.left, &v.rows, &v.cols, &v.row, &v.col} {
+		off := 9 + i*2
+		if off+2 <= len(b) {
+			*target = int(binary.BigEndian.Uint16(b[off:]))
+		}
+	}
+	if v.rows < 1 || v.cols < 1 || v.top+v.rows > p.maxRows || v.left+v.cols > p.maxCols || v.row+v.rows > p.rows || v.col+v.cols > p.cols {
+		return errData
+	}
+	if err := s.checkViewport(p.pid, p.rows, p.cols, v); err != nil {
+		return err
+	}
+	p.view = v
+	p.clampWindow()
+	return nil
+}
+
+func (p *screen) clampWindow() {
+	v := p.view
+	r, c := p.cursor/p.cols, p.cursor%p.cols
+	p.cursor = max(v.row, min(r, v.row+v.rows-1))*p.cols + max(v.col, min(c, v.col+v.cols-1))
 }
