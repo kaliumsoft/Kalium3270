@@ -275,13 +275,22 @@ func (t *Transfer) readData(limit int) ([]byte, error) {
 	}
 	if !t.cfg.Text {
 		b := make([]byte, limit)
-		n, err := io.ReadFull(t.source, b)
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			t.eof = true
-			err = nil
+		n := 0
+		for n < limit {
+			nn, err := t.source.Read(b[n:])
+			n += nn
+			if err == io.EOF {
+				t.eof = true
+				break
+			}
+			if err != nil {
+				t.eof = true
+				t.bytes.Add(int64(n))
+				return b[:n], err
+			}
 		}
 		t.bytes.Add(int64(n))
-		return b[:n], err
+		return b[:n], nil
 	}
 	var out []byte
 	for len(out) < limit {

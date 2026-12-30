@@ -351,3 +351,63 @@ func TestCUTWire(t *testing.T) {
 	s.Close()
 	<-done
 }
+
+// truncatedSource supplies its data and then reports truncation, simulating
+// a source that cannot deliver the full requested block.
+type truncatedSource struct {
+	data []byte
+	pos  int
+}
+
+func (s *truncatedSource) Read(p []byte) (int, error) {
+	if s.pos >= len(s.data) {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := copy(p, s.data[s.pos:])
+	s.pos += n
+	return n, nil
+}
+
+func TestReadDataBinaryTruncated(t *testing.T) {
+	src := &truncatedSource{data: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}}
+	x := testTransfer(t, TransferConfig{Source: src})
+	data, err := x.readData(4096)
+	if err == nil {
+		t.Fatal("expected truncation error, got nil")
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if !bytes.Equal(data, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+		t.Fatalf("expected partial data, got %x", data)
+	}
+	if !x.eof {
+		t.Error("eof not set")
+	}
+}
+
+func TestDFTUploadTruncatedSource(t *testing.T) {
+	data := []byte{1, 2, 3, 4, 5}
+	x := testTransfer(t, TransferConfig{Source: &truncatedSource{data: data}})
+	x.dft(dftOpen("FT:DATA"))
+	x.dft([]byte{0, 5, 0xd0, 0x46, 0x11})
+	if !errors.Is(x.Err(), io.ErrUnexpectedEOF) {
+		t.Fatalf("expected truncation error to fail transfer, got %v", x.Err())
+	}
+}
+
+func TestReadDataBinaryCleanShortRead(t *testing.T) {
+	// A clean source that ends after fewer bytes than requested must succeed.
+	src := bytes.NewReader([]byte{1, 2, 3})
+	x := testTransfer(t, TransferConfig{Source: src})
+	data, err := x.readData(4096)
+	if err != nil {
+		t.Fatalf("expected success for clean short read, got %v", err)
+	}
+	if !bytes.Equal(data, []byte{1, 2, 3}) {
+		t.Fatalf("expected all data, got %x", data)
+	}
+	if !x.eof {
+		t.Error("eof not set")
+	}
+}
