@@ -50,10 +50,16 @@ func (s *Session) key(apply func(*screen) ([]byte, error), size int) error {
 	s.screen.pan()
 	out = s.screen.inbound(out)
 	s.mu.Unlock()
-	if err != nil || out == nil {
-		return err
+	if out != nil {
+		// Host-bound data (for example a trigger-field AID) is sent even when
+		// the action also carries an error, such as partial input after a
+		// trigger field. Suppressing it would leave the keyboard locked while
+		// the host waits for the AID.
+		if serr := s.sendLocked([]byte{dataType, 0, 0}, out); serr != nil {
+			return serr
+		}
 	}
-	return s.sendLocked([]byte{dataType, 0, 0}, out)
+	return err
 }
 
 // drainKeys runs under wmu, after all replies to the host record have been sent.

@@ -40,3 +40,28 @@ func TestTypeTriggerFieldQueuesRemaining(t *testing.T) {
 		t.Fatalf("remaining text applied before host reply: %q", snap.Text())
 	}
 }
+
+func TestTypeTriggerFieldSendsTriggerWithoutTypeahead(t *testing.T) {
+	sc := triggerFieldScreen(t)
+	sc.lock = Unlocked
+	s := &Session{
+		screen:  sc,
+		updates: make(chan struct{}, 1),
+		conn:    dummyConn{},
+	}
+	// typeahead is false: the trigger AID must still be sent and the
+	// remainder reported as partial input.
+	if err := s.Type("ABC"); err == nil {
+		t.Fatal("expected partial-input error without typeahead")
+	}
+	if s.screen.lock != LockSystem {
+		t.Fatalf("keyboard not locked after trigger: %v", s.screen.lock)
+	}
+	if len(s.keys) != 0 {
+		t.Fatalf("expected no queued keys without typeahead, got %d", len(s.keys))
+	}
+	// Trigger fired on field exit; the remainder ('C') was not applied.
+	if sc.buf[3].ch != 0 {
+		t.Fatalf("remainder applied before host reply: buf[3]=%#x", sc.buf[3].ch)
+	}
+}

@@ -381,7 +381,9 @@ func (s *Session) Type(text string) error {
 				})
 				s.keyBytes += len(remain) + 1
 			} else {
-				return nil, errors.New("kalium3270: partial input after trigger field")
+				// Send the trigger AID the host is waiting for, then report
+				// that the rest of the input did not go out.
+				return out, errors.New("kalium3270: partial input after trigger field")
 			}
 		}
 		return out, err
