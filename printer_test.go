@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
 
@@ -185,5 +186,30 @@ func TestPrinterDisconnectRetainsPartial(t *testing.T) {
 	<-done
 	if !errors.Is(s.Err(), io.ErrUnexpectedEOF) || out.String() != "PARTIAL" || s.PrinterStatus().Jobs != 0 {
 		t.Fatal("partial print lost", s.Err(), out.String())
+	}
+}
+
+// TestPrinterResetRetainsPartial covers a TCP reset (a transport failure,
+// not io.EOF): the reset must still flush acknowledged partial output.
+func TestPrinterResetRetainsPartial(t *testing.T) {
+	var out bytes.Buffer
+	conn, done := pipe(t, func(h *host) {
+		negotiatePrinter(h, false)
+		h.send(dtSCS, 0, rspAlways, 0, 1, "PARTIAL", eor)
+		h.expect(dtResponse, 0, rspPositive, 0, 1, 0, eor)
+		// Abortive close: send a TCP reset instead of a clean FIN.
+		if tc, ok := h.c.(*net.TCPConn); ok {
+			tc.SetLinger(0)
+		}
+		h.c.Close()
+	})
+	s, err := Dial(context.Background(), Config{Conn: conn, Printer: &PrinterConfig{Output: &out}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-s.Done()
+	<-done
+	if !errors.Is(s.Err(), io.ErrUnexpectedEOF) || out.String() != "PARTIAL" || s.PrinterStatus().Jobs != 0 {
+		t.Fatal("partial print lost on reset", s.Err(), out.String())
 	}
 }

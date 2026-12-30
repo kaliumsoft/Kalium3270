@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strings"
 	"sync"
@@ -254,7 +253,10 @@ func (s *Session) run() {
 	closed := s.closed
 	s.mu.Unlock()
 	var printErr error
-	if s.printer != nil && s.printer.failure == nil && (closed || errors.Is(err, io.EOF)) {
+	if s.printer != nil && s.printer.failure == nil && (closed || err != nil) {
+		// Flush partial output on any session end, including transport
+		// failures such as a TCP reset (which is not io.EOF), so an
+		// acknowledged print job is not erased from the spool.
 		printErr = s.printer.closePartial()
 	}
 	s.mu.Lock()
