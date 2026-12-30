@@ -260,10 +260,20 @@ Other pairs include `<<`, `>>`, `ss`, `/o`, `/O`, `ae`, `AE`, `oc`, `or`, `!!`,
 Compose maps. Consuming applications such as KaliumTerm still need to update
 the library version and bind their keypad controls to these actions.
 
+## Editing fields
+
+`Cell.Validation` and `Cell.Outline` expose the extended field attributes.
+Mandatory entry checks the modified bit on submission. Mandatory fill checks
+edited fields on exit. `Reset` clears `LockValidation`. Trigger fields send
+an AID on exit and wait for a host reply. `FieldEnd`, `DeleteField`,
+`TestRequest` and `Paste(text, PasteOptions{KeepMargin: true, SkipProtected: true})`
+are available to Go clients. `TestRequest` sends the 3270 test header.
+`SysReq` switches sessions through negotiated TN3270E SYSREQ.
+
 ## Not implemented
 
 - Graphics beyond CP310 character drawing
-- Field validation and outlining, explicit partitions and runtime host-screen resizing
+- Explicit partitions and runtime host-screen resizing
 - BIND interpretation beyond screen dimensions
 - SysReq and SSCP-LU outside TN3270E; SSCP-LU handles only text and new lines
 

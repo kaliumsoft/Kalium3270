@@ -50,6 +50,8 @@ type Cell struct {
 	Highlight  Highlight
 	Underline  bool // the glyph itself is underlined (APL alphabetics)
 
+	Validation byte // mandatory fill, mandatory entry and trigger flags
+	Outline    byte // field border flags
 	FieldStart bool // the position holds a field attribute
 	// The rest describe the field containing the cell; all false on unformatted screens.
 	Protected   bool
@@ -64,12 +66,13 @@ type Lock uint8
 
 // Keyboard states.
 const (
-	Unlocked      Lock = iota
-	LockSystem         // waiting for the host
-	LockProtected      // operator error: input into a protected position (Reset clears)
-	LockNumeric        // operator error: non-numeric input into a numeric field (Reset clears)
-	LockOverflow       // operator error: no room to insert into the field (Reset clears)
-	LockInput          // a queued key could not be applied (Reset clears)
+	Unlocked       Lock = iota
+	LockSystem          // waiting for the host
+	LockProtected       // operator error: input into a protected position (Reset clears)
+	LockNumeric         // operator error: non-numeric input into a numeric field (Reset clears)
+	LockOverflow        // operator error: no room to insert into the field (Reset clears)
+	LockInput           // a queued key could not be applied (Reset clears)
+	LockValidation      // field exit or entry failed
 )
 
 // Screen is a snapshot of the display.
@@ -112,18 +115,22 @@ const (
 
 // cell is a buffer position. On a field attribute, fg/bg/hl are the field's.
 type cell struct {
-	pair       DBCSState
-	ch         byte // EBCDIC
-	rune       rune // NVT display character
-	ge         bool // ch is from the graphic escape set (CP310)
-	cs         byte // character-set attribute; zero inherits the field
-	edited     bool // field modified by local input, rather than a host-set MDT
-	isFA       bool
-	fa         byte
-	fg, bg, hl byte // raw extended attribute values, 0 = default
+	validation, outline byte
+	primed              bool
+	pair                DBCSState
+	ch                  byte // EBCDIC
+	rune                rune // NVT display character
+	ge                  bool // ch is from the graphic escape set (CP310)
+	cs                  byte // character-set attribute; zero inherits the field
+	edited              bool // field modified by local input, rather than a host-set MDT
+	isFA                bool
+	fa                  byte
+	fg, bg, hl          byte // raw extended attribute values, 0 = default
 }
 
 type screen struct {
+	validation               bool
+	resume                   int // deferred trigger cursor plus one
 	page                     *mixedPage
 	cp                       *charmap.Charmap
 	buf                      []cell
@@ -165,6 +172,8 @@ func (s *screen) erase(alternate bool) {
 	s.cursor, s.sscp, s.sscpStart = 0, false, 0
 	s.nvt, s.nvtState = false, nvtState{}
 	s.dirty = false
+	s.validation = false
+	s.resume = 0
 }
 
 func (s *screen) inc(p int) int { return (p + 1) % len(s.buf) }
@@ -301,6 +310,7 @@ func (s *screen) snapshot() Screen {
 		o.Highlight = highlightOf(pick(c.hl, fa.hl))
 		o.FieldStart = c.isFA
 		if out.Formatted {
+			o.Validation, o.Outline = fa.validation, fa.outline
 			o.Protected = fa.fa&faProtected != 0
 			o.Numeric = fa.fa&faNumeric != 0
 			o.Hidden = fa.fa&faDisplay == faDisplay

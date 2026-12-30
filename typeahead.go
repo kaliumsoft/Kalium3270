@@ -38,7 +38,7 @@ func (s *Session) key(apply func(*screen) ([]byte, error), size int) error {
 	if s.screen.sscp {
 		dataType = dtSSCP
 	}
-	out, err := apply(s.screen)
+	out, err := s.screen.checkedKey(apply)
 	s.mu.Unlock()
 	if err != nil || out == nil {
 		return err
@@ -62,7 +62,7 @@ func (s *Session) drainKeys() error {
 		if s.screen.sscp {
 			dataType = dtSSCP
 		}
-		out, err := k.apply(s.screen)
+		out, err := s.screen.checkedKey(k.apply)
 		if err != nil {
 			if s.screen.lock == Unlocked {
 				s.screen.lock = LockInput

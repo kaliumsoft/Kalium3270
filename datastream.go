@@ -40,6 +40,8 @@ const (
 	xaCharset    = 0x43
 	xaBackground = 0x45
 	xaField      = 0xc0
+	xaValidation = 0xc1
+	xaOutline    = 0xc2
 )
 
 const (
@@ -151,6 +153,15 @@ func (s *screen) write(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
+	if s.validation {
+		for i := range s.buf {
+			s.buf[i].primed = false
+		}
+	}
+	if s.resume > 0 {
+		s.cursor = s.resume - 1
+		s.resume = 0
+	}
 	wcc := data[0]
 	if wcc&0x40 != 0 {
 		s.replyMode, s.replyAttrs = 0, nil
@@ -181,6 +192,10 @@ func setAttr(c *cell, typ, v byte) {
 		c.bg = v
 	case xaCharset:
 		c.cs = v
+	case xaValidation:
+		c.validation = v & 7
+	case xaOutline:
+		c.outline = v & 15
 	case xaField:
 		c.fa = v & 0x3f
 	}
@@ -236,6 +251,7 @@ func (s *screen) orders(d []byte) error {
 			}
 			addr = p
 		case orderIC:
+			s.resume = 0
 			s.cursor = addr
 		case orderSF:
 			a := next(1)
@@ -261,6 +277,9 @@ func (s *screen) orders(d []byte) error {
 			for j := 0; j < len(pairs); j += 2 {
 				setAttr(&c, pairs[j], pairs[j+1])
 			}
+			if c.validation != 0 {
+				s.validation = true
+			}
 			c.ge = false
 			put(c)
 		case orderSA:
@@ -268,7 +287,7 @@ func (s *screen) orders(d []byte) error {
 			if p == nil {
 				return errData
 			}
-			if p[0] != xaField {
+			if p[0] != xaField && p[0] != xaValidation && p[0] != xaOutline {
 				setAttr(&sa, p[0], p[1])
 			}
 		case orderPT:
@@ -402,7 +421,7 @@ func (s *screen) readBuffer() []byte {
 			out = append(out, orderSF, code6[c.fa])
 		default:
 			pairs := []byte{xaField, code6[c.fa]}
-			for _, a := range [][2]byte{{xaHighlight, c.hl}, {xaForeground, c.fg}, {xaBackground, c.bg}, {xaCharset, c.cs}} {
+			for _, a := range [][2]byte{{xaValidation, c.validation}, {xaOutline, c.outline}, {xaHighlight, c.hl}, {xaForeground, c.fg}, {xaBackground, c.bg}, {xaCharset, c.cs}} {
 				if a[1] != 0 {
 					pairs = append(pairs, a[0], a[1])
 				}
@@ -422,7 +441,11 @@ func (s *screen) readModified(all bool) []byte {
 	if !all && (s.aid == aidClear || s.aid == aidPA1 || s.aid == aidPA2 || s.aid == aidPA3) {
 		return out // short read
 	}
-	out = appendAddress(out, s.cursor)
+	if s.aid == 0xf0 {
+		out = []byte{1, 0x6c, 0x61, 2}
+	} else {
+		out = appendAddress(out, s.cursor)
+	}
 	var cur cell
 	formatted, modified := false, false
 	first := 0
@@ -550,7 +573,7 @@ func (s *screen) queryReply(want []byte) []byte {
 	if s.characterSetID() != 0 {
 		codes = append(codes, qrCharsets)
 	}
-	codes = append(codes, qrColor, qrHighlight, qrReplyMode, qrDDM, qrImplicit)
+	codes = append(codes, qrColor, qrHighlight, qrReplyMode, 0x8a, qrDDM, qrImplicit)
 	u16 := func(v int) (byte, byte) { return byte(v >> 8), byte(v) }
 	wh, wl := u16(s.maxCols)
 	hh, hl := u16(s.maxRows)
@@ -563,6 +586,7 @@ func (s *screen) queryReply(want []byte) []byte {
 			0xf4, 0xf4, 0xf5, 0xf5, 0xf6, 0xf6, 0xf7, 0xf7},
 		qrHighlight: {0x04, 0x00, 0xf0, 0xf1, 0xf1, 0xf2, 0xf2, 0xf4, 0xf4},
 		qrReplyMode: {0x00, 0x01, 0x02},
+		0x8a:        {7},
 		qrDDM:       {0, 0, byte(transferBuffer >> 8), byte(transferBuffer & 255), byte(transferBuffer >> 8), byte(transferBuffer & 255), 1, 1},
 		qrImplicit:  {0x00, 0x00, 0x0b, 0x01, 0x00, byte(s.defaultCols >> 8), byte(s.defaultCols), byte(s.defaultRows >> 8), byte(s.defaultRows), wh, wl, hh, hl},
 	}

@@ -359,7 +359,7 @@ func (s *Session) EraseEOF() error { return s.do((*screen).eraseEOF) }
 func (s *Session) EraseInput() error { return s.do((*screen).eraseInput) }
 
 func (s *Session) cursor(f func(*screen)) error {
-	return s.do(func(sc *screen) error { f(sc); return nil })
+	return s.do(func(sc *screen) error { f(sc); sc.alignCursor(); return nil })
 }
 
 // Tab moves to the next input field.
@@ -431,6 +431,7 @@ func (s *Session) Reset() error {
 		return ErrClosed
 	}
 	s.keys, s.keyBytes = nil, 0
+	s.screen.resume = 0
 	s.screen.lock, s.screen.insert = Unlocked, false
 	s.mu.Unlock()
 	s.changed()

@@ -34,6 +34,7 @@ func (s *screen) setMDT(p int) {
 	if f := s.field(p); f >= 0 {
 		s.buf[f].fa |= faMDT
 		s.buf[f].edited = true
+		s.buf[f].primed = s.buf[f].validation != 0
 	} else {
 		s.dirty = true
 	}
@@ -253,6 +254,11 @@ func (s *screen) setCursor(row, col int) error {
 func (s *screen) attention(aid byte) ([]byte, error) {
 	if s.lock != Unlocked {
 		return nil, ErrLocked
+	}
+	if s.validation && (aid == aidEnter || aid >= 0xf1 || aid >= 0xc1 && aid <= 0xcc || aid >= 0x7a && aid <= 0x7c) {
+		if err := s.checkEntry(); err != nil {
+			return nil, err
+		}
 	}
 	if s.sscp {
 		switch aid {

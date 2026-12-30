@@ -54,18 +54,22 @@ func style(c kalium3270.Cell) string {
 	case kalium3270.HighlightUnderline:
 		s += ";4"
 	}
-	if c.Underline && c.Highlight != kalium3270.HighlightUnderline {
+	if c.Outline&kalium3270.OutlineTop != 0 {
+		s += ";53"
+	}
+	if (c.Underline || c.Outline&kalium3270.OutlineBottom != 0) && c.Highlight != kalium3270.HighlightUnderline {
 		s += ";4"
 	}
 	return s + "m"
 }
 
 var lockText = map[kalium3270.Lock]string{
-	kalium3270.LockSystem:    "X SYSTEM",
-	kalium3270.LockProtected: "X PROTECTED",
-	kalium3270.LockNumeric:   "X NUMERIC",
-	kalium3270.LockOverflow:  "X OVERFLOW",
-	kalium3270.LockInput:     "X INPUT",
+	kalium3270.LockSystem:     "X SYSTEM",
+	kalium3270.LockProtected:  "X PROTECTED",
+	kalium3270.LockNumeric:    "X NUMERIC",
+	kalium3270.LockOverflow:   "X OVERFLOW",
+	kalium3270.LockValidation: "X VALIDATE",
+	kalium3270.LockInput:      "X INPUT",
 }
 
 func (t *Terminal) status(sc kalium3270.Screen, prefix bool) string {
