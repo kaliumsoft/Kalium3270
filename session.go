@@ -11,12 +11,16 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/text/encoding/charmap"
 )
 
 // Config describes a connection.
 type Config struct {
+	// TraceBuffer enables metadata tracing for up to 65536 buffered events.
+	TraceBuffer int
 	// Address is host:port. It is not dialed when Conn is set, but still
 	// supplies the TLS server name.
 	Address string
@@ -63,12 +67,18 @@ var ErrClosed = errors.New("kalium3270: session closed")
 
 // Session is a connected 3270 terminal. All methods are safe for concurrent use.
 type Session struct {
-	conn    net.Conn
-	br      *bufio.Reader
-	model   int
-	updates chan struct{}
-	ready   chan struct{}
-	done    chan struct{}
+	waitMu       sync.Mutex
+	wake         chan struct{}
+	traceEvents  chan TraceEvent
+	traceLost    atomic.Uint64
+	sentAt       time.Time
+	lastResponse time.Duration
+	conn         net.Conn
+	br           *bufio.Reader
+	model        int
+	updates      chan struct{}
+	ready        chan struct{}
+	done         chan struct{}
 
 	wmu sync.Mutex // serializes writes to conn
 
@@ -119,6 +129,9 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 			err = ctx.Err()
 		}
 		return nil, err
+	}
+	if cfg.TraceBuffer < 0 || cfg.TraceBuffer > 65536 {
+		return fail(ErrRange)
 	}
 	if cfg.Model == 0 {
 		cfg.Model = 2
@@ -211,6 +224,9 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		ready:   make(chan struct{}),
 		done:    make(chan struct{}),
 	}
+	if cfg.TraceBuffer > 0 {
+		s.traceEvents = make(chan TraceEvent, cfg.TraceBuffer)
+	}
 	if cfg.Rows != 0 {
 		s.screen.maxRows, s.screen.maxCols = cfg.Rows, cfg.Cols
 		s.screen.altRows, s.screen.altCols = cfg.Rows, cfg.Cols
@@ -260,6 +276,12 @@ func (s *Session) run() {
 }
 
 func (s *Session) changed() {
+	s.waitMu.Lock()
+	if s.wake != nil {
+		close(s.wake)
+		s.wake = nil
+	}
+	s.waitMu.Unlock()
 	select {
 	case s.updates <- struct{}{}:
 	default:
@@ -298,6 +320,8 @@ func (s *Session) Snapshot() Screen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sc := s.visible()
+	sc.PendingKeys = len(s.keys)
+	sc.ResponseTime = s.lastResponse
 	if s.transfer != nil {
 		sc.Transfer, sc.TransferBytes = true, s.transfer.Bytes()
 	}
@@ -437,6 +461,7 @@ func (s *Session) Reset() error {
 		return ErrClosed
 	}
 	s.keys, s.keyBytes = nil, 0
+	s.sentAt = time.Time{}
 	s.screen.resume = 0
 	s.screen.lock, s.screen.insert = Unlocked, false
 	s.mu.Unlock()

@@ -260,6 +260,30 @@ Other pairs include `<<`, `>>`, `ss`, `/o`, `/O`, `ae`, `AE`, `oc`, `or`, `!!`,
 Compose maps. Consuming applications such as KaliumTerm still need to update
 the library version and bind their keypad controls to these actions.
 
+## Automation
+
+`Wait(ctx, predicate)` checks the current snapshot and waits for matching updates.
+Each waiter observes changes independently. The predicate may call session methods.
+`Screen.Region(row, col, height, width)` and `FieldText(row, col)` extract
+visible text from zero-based coordinates.
+
+```go
+login := kalium3270.Macro{Name: "login", Steps: []kalium3270.Action{
+    kalium3270.Until(func(sc kalium3270.Screen) bool {
+        return sc.Formatted && sc.Lock == kalium3270.Unlocked
+    }),
+    kalium3270.Text("userid"),
+    kalium3270.Key((*kalium3270.Session).Enter),
+}}
+err := login.Run(ctx, s)
+```
+
+Macros check cancellation between steps and report the first failed step.
+Use a context deadline for host waits. `Config.TraceBuffer` enables a bounded
+`Trace()` channel of option, record, key, AID and restore events. Events carry
+metadata only. `DroppedEvents()` counts overflow. Stop reading on `Done()`.
+Snapshots include `PendingKeys` and the last `ResponseTime`.
+
 ## Host sessions
 
 `Session.BindInfo()` returns the primary LU, request unit limits and

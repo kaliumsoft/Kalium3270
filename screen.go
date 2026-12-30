@@ -2,6 +2,7 @@ package kalium3270
 
 import (
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/encoding/charmap"
@@ -77,7 +78,9 @@ const (
 
 // Screen is a snapshot of the display.
 type Screen struct {
-	Partition byte // active partition identifier
+	PendingKeys  int           // queued operator actions
+	ResponseTime time.Duration // time from last AID to keyboard restore
+	Partition    byte          // active partition identifier
 
 	Rows, Cols    int
 	Transfer      bool   // terminal input is reserved for an IND$FILE operation

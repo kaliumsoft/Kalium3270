@@ -155,6 +155,7 @@ func (s *Session) subnegotiation() (sub []byte, err error) {
 
 // option answers only state changes, so negotiation cannot loop.
 func (s *Session) option(cmd, opt byte) error {
+	s.trace("option", opt, cmd, 0)
 	switch cmd {
 	case tnDO:
 		switch opt {
@@ -336,6 +337,14 @@ func (s *Session) record(rec []byte) error {
 		dataType, rspFlag, seq = rec[0], rec[2], binary.BigEndian.Uint16(rec[3:])
 		rec = rec[headerLen:]
 	}
+	var command byte
+	if dataType == dt3270 && len(rec) > 0 {
+		switch rec[0] {
+		case cmdW, cmdEW, cmdEWA, cmdWSF, cmdEAU, cmdRB, cmdRM, cmdRMA:
+			command = rec[0]
+		}
+	}
+	s.trace("record", dataType, command, 0)
 	var reply []byte
 	var err error
 	s.wmu.Lock()
@@ -389,6 +398,12 @@ func (s *Session) record(rec []byte) error {
 		s.screen.altRows, s.screen.altCols = s.screen.maxRows, s.screen.maxCols
 		s.screen.erase(false)
 		s.screen.lock = LockSystem
+	}
+	if dataType == dt3270 && err == nil {
+		s.responseTime()
+	} else if dataType != dt3270 {
+		s.sentAt = time.Time{}
+		s.lastResponse = 0
 	}
 	s.mu.Unlock()
 
