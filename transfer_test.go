@@ -351,3 +351,16 @@ func TestCUTWire(t *testing.T) {
 	s.Close()
 	<-done
 }
+
+// TK5 sends Set Cursor or Insert, which ask for nothing, in the same record
+// as the Get or Data Insert.
+func TestDFTNoReplyFieldSharesRecord(t *testing.T) {
+	x := testTransfer(t, TransferConfig{Source: strings.NewReader("data")})
+	x.dft(dftOpen("FT:DATA"))
+	for _, first := range []byte{0x45, 0x47} {
+		rec := []byte{cmdWSF, 0, 6, 0xd0, first, 0x11, 0, 0, 5, 0xd0, 0x46, 0x11}
+		if got, err := x.s.process3270(rec); err != nil || len(got) == 0 {
+			t.Fatalf("D0%02x11 with Get: %x %v", first, got, err)
+		}
+	}
+}

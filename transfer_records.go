@@ -28,7 +28,8 @@ func (s *Session) process3270(rec []byte) ([]byte, error) {
 			if n < 3 || n > len(data) {
 				return nil, errData
 			}
-			if data[2] == 0xd0 {
+			// Set Cursor (D04511) and Insert (D04711) ask for nothing; TK5 sends them with Get and Data Insert.
+			if data[2] == 0xd0 && !(n > 4 && (data[3] == 0x45 || data[3] == 0x47) && data[4] == 0x11) {
 				requests++
 				if requests > 1 {
 					return nil, errData
