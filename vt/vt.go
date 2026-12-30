@@ -57,11 +57,12 @@ type Terminal struct {
 	s      session
 	redraw chan struct{}
 
-	mu           sync.Mutex // guards the following
-	rows, cols   int        // terminal size; 0 means unknown, do not clip
-	prefix       bool       // the command prefix was typed
-	composing    bool
-	composeError bool
+	mu              sync.Mutex // guards the following
+	rows, cols      int        // terminal size; 0 means unknown, do not clip
+	prefix          bool       // the command prefix was typed
+	composing       bool
+	composeError    bool
+	transferHandler func()
 
 	rmu     sync.Mutex // guards the reader's state
 	pending []byte
@@ -79,6 +80,15 @@ type Terminal struct {
 
 // New adapts a connected session to a terminal of the given size.
 func New(s *kalium3270.Session, rows, cols uint16) *Terminal { return newTerminal(s, rows, cols) }
+
+// SetTransferHandler binds Alt+t / Ctrl+A then t to an application's file
+// transfer UI. It is never invoked by bracketed paste. The handler must return
+// promptly; start file/network work in a goroutine.
+func (t *Terminal) SetTransferHandler(handler func()) {
+	t.mu.Lock()
+	t.transferHandler = handler
+	t.mu.Unlock()
+}
 
 func newTerminal(s session, rows, cols uint16) *Terminal {
 	t := &Terminal{s: s, rows: int(rows), cols: int(cols), redraw: make(chan struct{}, 1)}

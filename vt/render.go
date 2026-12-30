@@ -85,6 +85,9 @@ func (t *Terminal) status(sc kalium3270.Screen, prefix bool) string {
 	if composeError {
 		pre = "X CHARACTER"
 	}
+	if sc.Transfer {
+		pre = fmt.Sprintf("TRANSFER %d bytes", sc.TransferBytes)
+	}
 	mode := fmt.Sprintf("3270-%d", t.s.Model())
 	if sc.NVT {
 		mode = "NVT"

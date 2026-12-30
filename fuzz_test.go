@@ -13,6 +13,7 @@ func FuzzDataStream(f *testing.F) {
 	f.Add([]byte{cmdWSF, 0, 5, 1, 0xff, 2, 0, 6, 9, 0, 2, 0x42, 0, 0, 0x40, 0, cmdW, 2, orderSA, 0x43, 0xf1, 0xc1}, []byte{cmdRM})
 	f.Fuzz(func(t *testing.T, a, b []byte) {
 		s := newScreen(5, charmap.CodePage037)
+		s.nullSpace = len(a) > 0 && a[0]&1 != 0
 		s.apply(a)
 		s.lock = Unlocked
 		s.insert = true

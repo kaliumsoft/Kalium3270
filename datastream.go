@@ -380,6 +380,9 @@ func (s *screen) readBuffer() []byte {
 
 // readModified builds the inbound data for the current AID. all is Read Modified All.
 func (s *screen) readModified(all bool) []byte {
+	if s.nullSpace {
+		s.normalizeNulls()
+	}
 	out := []byte{s.aid}
 	if !all && (s.aid == aidClear || s.aid == aidPA1 || s.aid == aidPA2 || s.aid == aidPA3) {
 		return out // short read
@@ -422,6 +425,7 @@ const (
 	qrColor     = 0x86
 	qrHighlight = 0x87
 	qrReplyMode = 0x88
+	qrDDM       = 0x95
 	qrImplicit  = 0xa6
 	qrNull      = 0xff
 )
@@ -511,7 +515,7 @@ func (s *screen) queryReply(want []byte) []byte {
 	if s.characterSetID() != 0 {
 		codes = append(codes, qrCharsets)
 	}
-	codes = append(codes, qrColor, qrHighlight, qrReplyMode, qrImplicit)
+	codes = append(codes, qrColor, qrHighlight, qrReplyMode, qrDDM, qrImplicit)
 	u16 := func(v int) (byte, byte) { return byte(v >> 8), byte(v) }
 	wh, wl := u16(s.maxCols)
 	hh, hl := u16(s.maxRows)
@@ -524,6 +528,7 @@ func (s *screen) queryReply(want []byte) []byte {
 			0xf4, 0xf4, 0xf5, 0xf5, 0xf6, 0xf6, 0xf7, 0xf7},
 		qrHighlight: {0x04, 0x00, 0xf0, 0xf1, 0xf1, 0xf2, 0xf2, 0xf4, 0xf4},
 		qrReplyMode: {0x00, 0x01, 0x02},
+		qrDDM:       {0, 0, byte(transferBuffer >> 8), byte(transferBuffer & 255), byte(transferBuffer >> 8), byte(transferBuffer & 255), 1, 1},
 		qrImplicit:  {0x00, 0x00, 0x0b, 0x01, 0x00, byte(s.defaultCols >> 8), byte(s.defaultCols), byte(s.defaultRows >> 8), byte(s.defaultRows), wh, wl, hh, hl},
 	}
 	id := s.characterSetID()

@@ -107,6 +107,16 @@ func (t *Terminal) setPrefix(on bool) (was bool) {
 }
 
 func (t *Terminal) command(r rune) {
+	if r == 't' {
+		t.setPrefix(false)
+		t.mu.Lock()
+		handler := t.transferHandler
+		t.mu.Unlock()
+		if handler != nil {
+			handler()
+		}
+		return
+	}
 	if r == 'o' {
 		t.startCompose()
 		return

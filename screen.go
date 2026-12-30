@@ -73,14 +73,16 @@ const (
 
 // Screen is a snapshot of the display.
 type Screen struct {
-	Rows, Cols int
-	NVT        bool   // the host is using a text-mode Telnet session
-	Cells      []Cell // row-major, Rows*Cols
-	Cursor     int    // index into Cells
-	Formatted  bool
-	Lock       Lock
-	Insert     bool   // insert mode is on
-	Alarms     uint64 // increments each time the host sounds the alarm
+	Rows, Cols    int
+	Transfer      bool   // terminal input is reserved for an IND$FILE operation
+	TransferBytes int64  // local bytes processed by that operation
+	NVT           bool   // the host is using a text-mode Telnet session
+	Cells         []Cell // row-major, Rows*Cols
+	Cursor        int    // index into Cells
+	Formatted     bool
+	Lock          Lock
+	Insert        bool   // insert mode is on
+	Alarms        uint64 // increments each time the host sounds the alarm
 }
 
 // At returns the cell at a zero-based row and column.
@@ -113,6 +115,7 @@ type cell struct {
 	rune       rune // NVT display character
 	ge         bool // ch is from the graphic escape set (CP310)
 	cs         byte // character-set attribute; zero inherits the field
+	edited     bool // field modified by local input, rather than a host-set MDT
 	isFA       bool
 	fa         byte
 	fg, bg, hl byte // raw extended attribute values, 0 = default
@@ -136,6 +139,8 @@ type screen struct {
 	replyAttrs               []byte
 	sscp                     bool // SSCP-LU session active
 	sscpStart                int  // start of SSCP-LU operator input
+	nullSpace                bool
+	dirty                    bool // unformatted buffer modified by local input
 }
 
 var modelSizes = map[int][2]int{2: {24, 80}, 3: {32, 80}, 4: {43, 80}, 5: {27, 132}}
@@ -156,6 +161,7 @@ func (s *screen) erase(alternate bool) {
 	s.buf = make([]cell, s.rows*s.cols)
 	s.cursor, s.sscp, s.sscpStart = 0, false, 0
 	s.nvt, s.nvtState = false, nvtState{}
+	s.dirty = false
 }
 
 func (s *screen) inc(p int) int { return (p + 1) % len(s.buf) }
@@ -214,9 +220,11 @@ func (s *screen) eraseUnprotected(start, stop int) {
 }
 
 func (s *screen) resetMDT(unprotectedOnly bool) {
+	s.dirty = false
 	for i := range s.buf {
 		if c := &s.buf[i]; c.isFA && (!unprotectedOnly || c.fa&faProtected == 0) {
 			c.fa &^= faMDT
+			c.edited = false
 		}
 	}
 }

@@ -14,6 +14,14 @@ func (s *Session) key(apply func(*screen) ([]byte, error), size int) error {
 		s.mu.Unlock()
 		return ErrClosed
 	}
+	if s.transfer != nil {
+		s.mu.Unlock()
+		return ErrTransferActive
+	}
+	if s.printer != nil {
+		s.mu.Unlock()
+		return ErrNotSupported
+	}
 	if s.typeahead && !s.screen.nvt && (s.screen.lock == LockSystem || len(s.keys) != 0) {
 		if size > (64<<10)-s.keyBytes || len(s.keys) >= 1024 {
 			s.keys, s.keyBytes = nil, 0

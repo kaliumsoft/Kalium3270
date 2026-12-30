@@ -76,6 +76,90 @@ entry into NVT or SSCP-LU mode discard queued input. A queued input error stops 
 queue; field errors retain their normal lock, and other errors set `LockInput`.
 Queued keys resume after the host unlocks the keyboard.
 
+`NullSpace: true` preserves leading and embedded null positions as spaces when
+sending user-edited fields, while retaining character attributes and leaving
+trailing nulls suppressed. Insert mode can then use trailing spaces as room.
+The default retains normal 3270 null suppression. A host-set MDT alone does not
+trigger conversion.
+
+For hosts with negotiation quirks, `DisableTN3270E: true` forces classic
+TN3270, and `TerminalType` overrides the generated terminal identity.
+`LUNames: []string{"LU01", "LU02"}` tries resources in order after LU-related
+rejections; use it instead of `LUName`. An empty candidate requests any
+available LU. Classic TN3270 cycles candidates when the host repeats its
+Terminal Type request. Device-type errors are reported rather than retried
+against unrelated LUs.
+
+## IND$FILE transfers
+
+Log on and reach an unlocked IND$FILE command prompt before starting a transfer.
+The library supports host-selected DFT structured-field transfers and CUT
+screen-based transfers, including binary data and UTF-8 text conversion.
+The current input field is cleared after the command passes preflight checks;
+normal keyboard input is reserved until the transfer finishes.
+
+```go
+transfer, err := s.StartTransfer(ctx, kalium3270.TransferConfig{
+    HostFile:    "'USER.DATA'",
+    Destination: output, // caller-owned io.Writer; exactly one stream is required
+    Text:        true,   // false preserves binary bytes
+})
+if err != nil {
+    return err
+}
+return transfer.Wait()
+```
+
+Use `Source: input` with an `io.Reader` to upload. **PUT may replace existing
+host data.** Set `Append: true` only when host-side append is intended.
+`Host` accepts `tso` (the default), `vm` or `cics`; dataset allocation and record
+format defaults remain the host's responsibility. The library never chooses a
+local filename, truncates a local file, or owns/closes the supplied streams.
+Partial downloads remain available after an error; always check `Wait`/`Err`.
+Buffered destinations implementing `Flush() error` are flushed before success.
+
+`StartTransfer` returns after sending the command. Use `Updates`, `Bytes`,
+`Protocol`, `Done`, `Wait` and `Err` for background progress and completion.
+The context covers the whole operation; `Cancel` requests an abort. Input stays
+reserved until the host acknowledges an abort or restores a command prompt;
+`Close` ends an unresponsive session. Reader/writer calls must return promptly,
+because arbitrary caller I/O cannot be interrupted by a context.
+
+## 3287 printer sessions
+
+Use a dedicated connection with a caller-owned output writer:
+
+```go
+printer, err := kalium3270.Dial(ctx, kalium3270.Config{
+    Address: "host.example.com:992",
+    TLS:     &tls.Config{},
+    LUName:  "TERMLU",
+    Printer: &kalium3270.PrinterConfig{
+        Output:    spool,
+        Associate: true, // request the printer associated with TERMLU
+    },
+})
+```
+
+Without `Associate`, the LU identifies the printer itself. Association requires
+TN3270E. Classic TN3270 printer connections are also supported, with printer
+status responses. TN3270E negotiates DATA-STREAM-CTL, SCS-CTL-CODES and responses.
+
+Output is a UTF-8 text spool with page breaks. It handles formatted and
+unformatted 3270 print data, hidden fields, SCS cursor/line/page controls,
+margins, tabs, split control sequences and transparent printer bytes.
+Transparent bytes are passed through unchanged: send this output to a file or
+printer, not a terminal display. Font styling and page-image/PDF rendering are
+not provided. Unsupported controls and output failures are reported to the
+host before the session ends; they are also available through `Session.Err`.
+
+`PrinterConfig.EndJob` optionally runs after a complete job is written and
+flushed. `PrinterStatus` reports completed jobs and written bytes. Callbacks
+must return promptly and must not call session methods. Incomplete jobs are
+flushed as partial output on disconnect and reported with `io.ErrUnexpectedEOF`;
+they do not increment the completed-job count. The caller owns final output
+storage, OS printer integration, and any spool-file rotation.
+
 ## Terminal widget (`vt`)
 
 `vt.New(session, rows, cols)` returns an `io.ReadWriteCloser` that speaks xterm
@@ -92,10 +176,33 @@ stops at its first line break to avoid submitting a host command.
 
 ```
 go run ./cmd/k3270 [-tls|-starttls] [-model 2] [-lu NAME] [-codepage 037|1047|1140] \
-  [-rows 60 -cols 132] [-typeahead] host:port
+  [-rows 60 -cols 132] [-typeahead] [-null-space] [-tn3270] host:port
 ```
 
-Ctrl+] quits.
+Ctrl+] quits. `-lu LU01,LU02` supplies fallback candidates; `-terminal-type`
+overrides the terminal identity.
+
+To transfer a file, configure it when connecting, log on normally, then press
+Alt+t (or Ctrl+A then t) at an IND$FILE command prompt:
+
+```
+go run ./cmd/k3270 -get "'USER.DATA'" -file downloaded.bin host:port
+go run ./cmd/k3270 -put "'USER.DATA'" -file upload.txt -text -allow-put host:port
+```
+
+`-host tso|vm|cics` selects command syntax. Transfers run in the background;
+the status line shows progress. Downloads create new files with mode 0600 and
+refuse to overwrite existing files. Failed/partial downloads are retained.
+`-allow-put` explicitly authorizes potential replacement of host data.
+
+A printer connection runs without a terminal widget and creates a new spool:
+
+```
+go run ./cmd/k3270 -tls -printer jobs.txt -lu TERMLU -associate host:992
+```
+
+The spool is never overwritten, is flushed/synced on job completion, and
+retains partial output on error. Omit `-associate` to select a printer LU directly.
 
 ## Keys
 
@@ -126,6 +233,7 @@ do not send Alt (for example macOS with Option not set as Alt).
 | Next word, previous word | Ctrl+Right, Ctrl+Left; Alt+w, Alt+b |
 | Delete previous word | Ctrl+W, Alt+x |
 | Compose | Alt+o, then two characters |
+| Configured file transfer | Alt+t |
 
 Esc takes effect after 50 ms, the time allowed for the rest of an escape
 sequence. A key typed within that time counts as Alt+key.
@@ -145,12 +253,10 @@ the library version and bind their keypad controls to these actions.
 
 ## Not implemented
 
-- IND$FILE, printer sessions, SCS control codes and DATA-STREAM-CTL
 - Graphics beyond CP310 character drawing, and DBCS
 - Field validation and outlining, explicit partitions and runtime host-screen resizing
 - BIND interpretation beyond screen dimensions
 - SysReq and SSCP-LU outside TN3270E; SSCP-LU handles only text and new lines
-- LU-name lists and fallback between candidate LUs
 
 ### Compatibility limits
 
@@ -158,10 +264,12 @@ This is not yet a complete replacement for x3270. Models 2–5, configured
 oversized screens, BIND screen dimensions, NVT fallback, STARTTLS and single-byte
 Character Sets replies are supported with the limits described above.
 SysReq requires negotiated TN3270E SYSREQ support.
+File transfers require a working IND$FILE program on the host. Printer output
+is a text/raw-byte spool, not a full physical printer or page-image renderer.
 
 Real-host validation remains limited to logon, TSO and the ISPF menu on MVS
 3.8j TK5 over classic TN3270 without TLS. TN3270E, TLS, STARTTLS and the new
-compatibility features have synthetic-host/unit tests; z/OS and z/VM
+compatibility, transfer and printer features have synthetic-host/unit tests; z/OS and z/VM
 interoperability has not been established.
 
 ## License

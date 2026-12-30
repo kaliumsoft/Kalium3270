@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -30,12 +31,24 @@ type Config struct {
 	// Typeahead queues keys while waiting for the host, up to 64 KiB/1024 actions.
 	// Reset discards queued keys. The default returns ErrLocked instead.
 	Typeahead bool
+	// NullSpace preserves leading/embedded nulls in edited fields as spaces and
+	// allows insertion into trailing spaces. Default: standard null suppression.
+	NullSpace bool
 	// Conn is an already-open connection to use. Dial takes ownership of it.
 	Conn net.Conn
 	// Model is the 3270 model: 2 (24x80, the default), 3 (32x80), 4 (43x80) or 5 (27x132).
 	Model int
 	// LUName optionally requests a specific logical unit.
 	LUName string
+	// LUNames tries resources in order after an LU-related rejection.
+	// Use either LUName or LUNames; an empty entry requests any available LU.
+	LUNames []string
+	// DisableTN3270E forces classic TN3270 negotiation.
+	DisableTN3270E bool
+	// TerminalType overrides the generated terminal identity in both protocols.
+	TerminalType string
+	// Printer selects a dedicated IBM 3287 connection instead of a display.
+	Printer *PrinterConfig
 	// CodePage is the host EBCDIC code page, such as charmap.CodePage1047.
 	// The default is charmap.CodePage037.
 	CodePage *charmap.Charmap
@@ -68,17 +81,23 @@ type Session struct {
 	typeahead  bool
 	keys       []queuedKey
 	keyBytes   int
+	transfer   *Transfer
+	printer    *printerState
 
 	// Negotiation state, owned by the reader goroutine.
-	us, them      [256]bool
-	requestedLU   string
-	tlsConfig     *tls.Config
-	tlsContext    context.Context
-	startTLS      bool
-	secure        bool
-	sentTType     bool
-	functionsDone bool
-	readyOnce     sync.Once
+	us, them       [256]bool
+	requestedLU    string
+	luNames        []string
+	luIndex        int
+	disableTN3270E bool
+	terminalType   string
+	tlsConfig      *tls.Config
+	tlsContext     context.Context
+	startTLS       bool
+	secure         bool
+	sentTType      bool
+	functionsDone  bool
+	readyOnce      sync.Once
 }
 
 // Dial connects and completes 3270 negotiation or receives initial NVT text.
@@ -103,11 +122,43 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	if _, ok := modelSizes[cfg.Model]; !ok {
 		return fail(fmt.Errorf("kalium3270: unsupported model %d", cfg.Model))
 	}
-	if len(cfg.LUName) > 32 || printable([]byte(cfg.LUName)) != cfg.LUName || strings.Contains(cfg.LUName, "@") {
-		return fail(errors.New("kalium3270: invalid LU name"))
+	if cfg.LUName != "" && len(cfg.LUNames) != 0 || len(cfg.LUNames) > 64 {
+		return fail(errors.New("kalium3270: use LUName or up to 64 LUNames"))
+	}
+	lus := append([]string(nil), cfg.LUNames...)
+	if len(lus) == 0 {
+		lus = []string{cfg.LUName}
+	}
+	for _, lu := range lus {
+		if len(lu) > 32 || printable([]byte(lu)) != lu || strings.Contains(lu, "@") {
+			return fail(errors.New("kalium3270: invalid LU name"))
+		}
+	}
+	if len(cfg.TerminalType) > 40 {
+		return fail(errors.New("kalium3270: invalid terminal type"))
+	}
+	for _, r := range cfg.TerminalType {
+		if !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-", r) {
+			return fail(errors.New("kalium3270: invalid terminal type"))
+		}
 	}
 	if (cfg.Rows != 0 || cfg.Cols != 0) && !validSize(cfg.Rows, cfg.Cols) {
 		return fail(errors.New("kalium3270: invalid oversized screen dimensions"))
+	}
+	if cfg.Printer != nil {
+		if cfg.Printer.Output == nil {
+			return fail(errors.New("kalium3270: printer output is required"))
+		}
+		if cfg.Printer.Associate && (cfg.DisableTN3270E || len(lus) == 0) {
+			return fail(errors.New("kalium3270: printer association requires TN3270E and an LU name"))
+		}
+		if cfg.Printer.Associate {
+			for _, lu := range lus {
+				if lu == "" {
+					return fail(errors.New("kalium3270: printer association requires an LU name"))
+				}
+			}
+		}
 	}
 	if conn == nil {
 		var d net.Dialer
@@ -141,8 +192,9 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		br:          bufio.NewReader(conn),
 		model:       cfg.Model,
 		typeahead:   cfg.Typeahead,
-		requestedLU: cfg.LUName,
-		tlsConfig:   tc, tlsContext: ctx, startTLS: cfg.StartTLS, secure: tc != nil && !cfg.StartTLS,
+		requestedLU: lus[0],
+		luNames:     lus, disableTN3270E: cfg.DisableTN3270E, terminalType: cfg.TerminalType,
+		tlsConfig: tc, tlsContext: ctx, startTLS: cfg.StartTLS, secure: tc != nil && !cfg.StartTLS,
 		screen:  newScreen(cfg.Model, cfg.CodePage),
 		updates: make(chan struct{}, 1),
 		ready:   make(chan struct{}),
@@ -152,6 +204,10 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		s.screen.maxRows, s.screen.maxCols = cfg.Rows, cfg.Cols
 		s.screen.altRows, s.screen.altCols = cfg.Rows, cfg.Cols
 	}
+	if cfg.Printer != nil {
+		s.printer = newPrinter(*cfg.Printer, cfg.CodePage)
+	}
+	s.screen.nullSpace = cfg.NullSpace
 	go s.run()
 	select {
 	case <-s.ready:
@@ -167,12 +223,25 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 func (s *Session) run() {
 	err := s.read()
 	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	var printErr error
+	if s.printer != nil && s.printer.failure == nil && (closed || errors.Is(err, io.EOF)) {
+		printErr = s.printer.closePartial()
+	}
+	s.mu.Lock()
 	if s.closed {
 		err = ErrClosed
 	}
+	err = errors.Join(err, printErr)
 	s.closed, s.err = true, err
+	transfer := s.transfer
+	s.transfer = nil
 	s.keys, s.keyBytes = nil, 0
 	s.mu.Unlock()
+	if transfer != nil {
+		transfer.finish(err)
+	}
 	s.conn.Close()
 	close(s.done)
 	s.changed()
@@ -216,7 +285,11 @@ func (s *Session) Close() error {
 func (s *Session) Snapshot() Screen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.screen.snapshot()
+	sc := s.screen.snapshot()
+	if s.transfer != nil {
+		sc.Transfer, sc.TransferBytes = true, s.transfer.Bytes()
+	}
+	return sc
 }
 
 // MaxSize returns the configured maximum screen size, the largest Snapshot can be.

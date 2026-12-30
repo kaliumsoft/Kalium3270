@@ -208,7 +208,7 @@ func TestQuery(t *testing.T) {
 		}
 		return out
 	}
-	if got := codes([]byte{cmdWSF, 0, 5, 1, 0xff, 2}); !slices.Equal(got, []byte{0x80, 0x81, 0x85, 0x86, 0x87, 0x88, 0xa6}) {
+	if got := codes([]byte{cmdWSF, 0, 5, 1, 0xff, 2}); !slices.Equal(got, []byte{0x80, 0x81, 0x85, 0x86, 0x87, 0x88, 0x95, 0xa6}) {
 		t.Errorf("query %x", got)
 	}
 	if got := codes([]byte{cmdWSFLocal, 0, 7, 1, 0xff, 3, 0, 0x86}); !slices.Equal(got, []byte{0x86}) {

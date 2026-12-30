@@ -33,6 +33,9 @@ func (s *screen) editable() error {
 func (s *screen) setMDT(p int) {
 	if f := s.field(p); f >= 0 {
 		s.buf[f].fa |= faMDT
+		s.buf[f].edited = true
+	} else {
+		s.dirty = true
 	}
 }
 
@@ -81,6 +84,20 @@ func (s *screen) fieldEnd() (ps []int) {
 // makeRoom shifts the field right from the cursor up to its first null.
 func (s *screen) makeRoom() bool {
 	ps := s.fieldEnd()
+	if s.nullSpace {
+		if len(ps) == 0 {
+			return false
+		}
+		last := ps[len(ps)-1]
+		if s.buf[last].ch != 0 && s.buf[last].ch != 0x40 {
+			return false
+		}
+		s.fillNullSpaces(s.inputField())
+		for i := len(ps) - 1; i > 0; i-- {
+			s.buf[ps[i]] = s.buf[ps[i-1]]
+		}
+		return true
+	}
 	for i, p := range ps {
 		if s.buf[p].ch == 0 {
 			for ; i > 0; i-- {
