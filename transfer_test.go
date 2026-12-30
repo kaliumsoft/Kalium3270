@@ -453,3 +453,43 @@ func TestStartTransferSendFailureKeepsScreen(t *testing.T) {
 		t.Fatalf("screen changed on failed transfer: %q, want %q", got, before)
 	}
 }
+
+// dummyConn accepts writes without failing, used to drive StartTransfer to
+// completion in tests.
+type dummyConn struct{ net.Conn }
+
+func (dummyConn) Write(b []byte) (int, error) { return len(b), nil }
+func (dummyConn) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+func TestStartTransferUnformattedStartsAtZero(t *testing.T) {
+	sc := newTest(t, cat(cmdEW, 0x02)) // unformatted screen
+	sc.lock = Unlocked
+	// Stale input before the cursor on an unformatted screen.
+	sc.cursor = 0
+	if err := sc.typeText("OLD"); err != nil {
+		t.Fatal(err)
+	}
+	sc.cursor = 5
+	s := &Session{
+		screen:  sc,
+		updates: make(chan struct{}, 1),
+		conn:    dummyConn{},
+	}
+	before := s.Snapshot().Text()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	x, err := s.StartTransfer(ctx, TransferConfig{HostFile: "USER.DATA", Destination: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Cancel()
+	got := s.Snapshot().Text()
+	if !strings.HasPrefix(got, "IND$FILE GET USER.DATA") {
+		t.Fatalf("transfer command not written from address zero on unformatted screen: %q (before %q)", got, before)
+	}
+	if strings.Contains(got, "OLD") {
+		t.Fatalf("stale input not cleared on unformatted screen: %q", got)
+	}
+}

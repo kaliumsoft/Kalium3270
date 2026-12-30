@@ -135,8 +135,13 @@ func (s *Session) StartTransfer(ctx context.Context, cfg TransferConfig) (*Trans
 		s.mu.Unlock()
 		return nil, ErrProtected
 	}
-	if f := sc.field(sc.cursor); f >= 0 {
+	f := sc.field(sc.cursor)
+	if f >= 0 {
 		sc.cursor = sc.inc(f)
+	} else {
+		// Unformatted screen: start at address zero so stale input before
+		// the cursor is cleared and not prefixed to the transfer command.
+		sc.cursor = 0
 	}
 	if len([]rune(command)) > len(sc.fieldEnd()) {
 		s.mu.Unlock()
