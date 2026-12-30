@@ -33,8 +33,9 @@ func main() {
 }
 
 func run() (err error) {
-	useTLS := flag.Bool("tls", false, "connect with TLS (certificates are verified)")
-	startTLS := flag.Bool("starttls", false, "require a Telnet STARTTLS upgrade (certificates are verified)")
+	useTLS := flag.Bool("tls", false, "connect with TLS (certificates are verified; self-signed certs are rejected)")
+	startTLS := flag.Bool("starttls", false, "require a Telnet STARTTLS upgrade (certificates are verified; self-signed certs are rejected)")
+	tlsMinVersion := flag.String("tls-min-version", "", "minimum TLS version: 1.0, 1.1, 1.2 or 1.3 (default 1.2; old OS versions only)")
 	rowsFlag := flag.Int("rows", 0, "alternate screen rows (requires -cols)")
 	colsFlag := flag.Int("cols", 0, "alternate screen columns (requires -rows)")
 	typeahead := flag.Bool("typeahead", false, "queue keyboard input while waiting for the host")
@@ -92,7 +93,23 @@ func run() (err error) {
 		}
 	}
 	if *useTLS {
-		cfg.TLS = &tls.Config{}
+		// Default minimum is TLS 1.2; old OS versions may opt down to 1.0/1.1,
+		// or testing can lock to 1.3 only. Certificates are still verified,
+		// so self-signed certs are rejected at any version.
+		minVersion := uint16(tls.VersionTLS12)
+		switch *tlsMinVersion {
+		case "", "1.2":
+			minVersion = uint16(tls.VersionTLS12)
+		case "1.1":
+			minVersion = uint16(tls.VersionTLS11)
+		case "1.0":
+			minVersion = uint16(tls.VersionTLS10)
+		case "1.3":
+			minVersion = uint16(tls.VersionTLS13)
+		default:
+			return fmt.Errorf("invalid -tls-min-version %q: must be 1.0, 1.1, 1.2 or 1.3", *tlsMinVersion)
+		}
+		cfg.TLS = &tls.Config{MinVersion: minVersion}
 	}
 
 	var printOutput *os.File
