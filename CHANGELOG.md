@@ -2,6 +2,34 @@
 
 All notable changes to Kalium3270 are documented in this file.
 
+## [v0.4.1] — unreleased
+
+TLS hardening and reliability fixes since v0.4.0. All changes pass `go vet`,
+`gofmt`, and `go test -race -count=1 ./...`.
+
+### k3270 TLS
+
+- **Verify certificates by default.** `-tls` and `-starttls` now document
+  that certificates are verified and self-signed certs are rejected. ([#15])
+- **`-tls-min-version` flag.** Defaults to TLS 1.2; old OS versions may opt
+  down to 1.0/1.1, and testing can lock to TLS 1.3 only. ([#15])
+
+### Transfer integrity (IND$FILE / DFT / CUT)
+
+- **Send trigger AID on partial input without typeahead.** A trigger field
+  that locks the keyboard now sends the trigger AID the host is waiting for
+  and reports the partial input as an error, instead of silently dropping it.
+  ([#12] follow-up)
+- **Propagate truncation errors from binary upload reads.** `readData` now
+  breaks on clean `io.EOF` and propagates `io.ErrUnexpectedEOF` instead of
+  treating a truncated source as a successful transfer. ([#7])
+- **Reject printer records before required STARTTLS completes.** Printer
+  records arriving before the STARTTLS upgrade finishes are now rejected
+  instead of being processed on a possibly-plaintext connection. ([#6])
+- **Keep the screen intact when StartTransfer's send fails.** On send failure
+  the transfer is cleared and the real screen is left untouched so the
+  operator can retry. ([#4])
+
 ## [v0.4.0] — 2026-12-30
 
 Security and reliability hardening from the repository audit (audit.md). Every
@@ -90,3 +118,4 @@ pass `go vet`, `gofmt`, and `go test -race -count=1 ./...`.
   verification scope (as noted in audit.md).
 
 [v0.4.0]: https://github.com/kaliumsoft/Kalium3270/compare/v0.3.1...v0.4.0
+[v0.4.1]: https://github.com/kaliumsoft/Kalium3270/compare/v0.4.0...v0.4.1
