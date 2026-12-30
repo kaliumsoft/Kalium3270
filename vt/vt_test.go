@@ -177,6 +177,21 @@ func TestCompose(t *testing.T) {
 	}
 }
 
+func TestTransferKey(t *testing.T) {
+	r := &recorder{ended: make(chan struct{})}
+	term := newTerminal(r, 24, 80)
+	called := 0
+	term.SetTransferHandler(func() { called++ })
+	term.Write([]byte("\x01t\x1bt"))
+	if called != 2 {
+		t.Fatal("transfer binding", called)
+	}
+	term.Write([]byte("\x1b[200~\x01t\x1b[201~"))
+	if called != 2 {
+		t.Fatal("paste invoked transfer")
+	}
+}
+
 // fakeHost speaks classic TN3270: it draws one screen, then answers nothing.
 func fakeHost(t *testing.T) *kalium3270.Session {
 	l, err := net.Listen("tcp", "127.0.0.1:0")

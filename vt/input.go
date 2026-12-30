@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	kalium3270 "github.com/kaliumsoft/Kalium3270"
 )
 
 const (
@@ -18,10 +20,12 @@ const (
 )
 
 type pasteState struct {
-	paste  bool
-	failed bool // the paste hit a field error; discard the rest
-	cr     bool // the last pasted byte was a carriage return
-	left   int  // characters the paste may still enter
+	pasteOpts kalium3270.PasteOptions
+	margin    int
+	paste     bool
+	failed    bool // the paste hit a field error; discard the rest
+	cr        bool // the last pasted byte was a carriage return
+	left      int  // characters the paste may still enter
 }
 
 // commands are reached with Alt+key or with Ctrl+A then the key.
@@ -83,7 +87,10 @@ func (t *Terminal) timeout(gen uint64) {
 	if gen != t.gen {
 		return
 	}
-	if string(t.in) == "\x1b" {
+	t.mu.Lock()
+	browsing := t.offset > 0
+	t.mu.Unlock()
+	if !browsing && string(t.in) == "\x1b" {
 		t.run(session.Reset)
 	}
 	t.in = nil
@@ -107,6 +114,28 @@ func (t *Terminal) setPrefix(on bool) (was bool) {
 }
 
 func (t *Terminal) command(r rune) {
+	t.mu.Lock()
+	fn, mapped := t.options.Keymap[r]
+	t.mu.Unlock()
+	if mapped {
+		t.cancelCompose()
+		t.setPrefix(false)
+		if s, ok := t.s.(*kalium3270.Session); ok && fn != nil {
+			_ = fn(s)
+		}
+		return
+	}
+
+	if r == 't' {
+		t.setPrefix(false)
+		t.mu.Lock()
+		handler := t.transferHandler
+		t.mu.Unlock()
+		if handler != nil {
+			handler()
+		}
+		return
+	}
 	if r == 'o' {
 		t.startCompose()
 		return
@@ -120,6 +149,16 @@ func (t *Terminal) command(r rune) {
 func (t *Terminal) key(b []byte) int {
 	if t.paste {
 		return t.pasted(b)
+	}
+	t.mu.Lock()
+	browsing := t.offset > 0
+	t.mu.Unlock()
+	if browsing {
+		// Consume escape sequences as units so a paste start cannot become a command.
+		if b[0] == 0x1b && (len(b) == 1 || b[1] == '[') {
+			return t.escape(b)
+		}
+		return 1
 	}
 	switch c := b[0]; {
 	case c == 0x1b:
@@ -238,6 +277,12 @@ func (t *Terminal) ss3(final byte) {
 }
 
 func (t *Terminal) csi(params string, final byte) {
+	t.mu.Lock()
+	hist, browsing := t.options.History, t.offset > 0
+	t.mu.Unlock()
+	if browsing && !(final == '~' && (params == "5" || params == "6" || params == "200")) {
+		return
+	}
 	if strings.HasPrefix(params, "<") { // SGR mouse: button;column;row
 		p := numbers(params[1:])
 		if final == 'M' && len(p) == 3 && p[0] == 0 {
@@ -253,6 +298,15 @@ func (t *Terminal) csi(params string, final byte) {
 		p = append(p, 0)
 	}
 	n, mod := p[0], p[1] // mod: 0 or 1 none, 2 shift
+	if hist > 0 && final == '~' && (n == 5 || n == 6) {
+		if n == 5 {
+			t.Scroll(1)
+		} else {
+			t.Scroll(-1)
+		}
+		return
+	}
+
 	switch {
 	case final == 'Z':
 		t.run(session.BackTab)
@@ -268,7 +322,11 @@ func (t *Terminal) csi(params string, final byte) {
 	case final == '~' && n == 200:
 		t.setPrefix(false)
 		t.cancelCompose()
-		t.pasteState = pasteState{paste: true, left: len(t.s.Snapshot().Cells)}
+		t.mu.Lock()
+		opt := t.options.Paste
+		t.mu.Unlock()
+		sc := t.s.Snapshot()
+		t.pasteState = pasteState{paste: true, failed: browsing, left: len(sc.Cells), pasteOpts: opt, margin: sc.Cursor % sc.Cols}
 	case (mod == 3 || mod == 5) && (final == 'C' || final == 'D'):
 		if final == 'C' {
 			t.run(session.NextWord)
@@ -343,6 +401,12 @@ func (t *Terminal) pasted(b []byte) int {
 func (t *Terminal) pasteRune(r rune) {
 	cr := t.cr
 	t.cr = r == '\r'
+	t.mu.Lock()
+	browsing := t.offset > 0
+	t.mu.Unlock()
+	if browsing {
+		t.failed = true
+	}
 	if t.failed || t.left <= 0 {
 		return
 	}
@@ -356,10 +420,22 @@ func (t *Terminal) pasteRune(r rune) {
 	}
 	switch {
 	case r == '\r', r == '\n' && !cr:
-		err = t.s.Newline()
+		if t.pasteOpts.KeepMargin {
+			sc := t.s.Snapshot()
+			err = t.s.SetCursor((sc.Cursor/sc.Cols+1)%sc.Rows, t.margin)
+		} else {
+			err = t.s.Newline()
+		}
 	case r == '\t':
 		err = t.s.Tab()
 	case unicode.IsPrint(r) && r != utf8.RuneError:
+		if t.pasteOpts.SkipProtected {
+			sc := t.s.Snapshot()
+			if c := sc.Cells[sc.Cursor]; c.Protected || c.FieldStart {
+				err = t.s.Right()
+				break
+			}
+		}
 		err = t.s.Type(string(r))
 	default:
 		return

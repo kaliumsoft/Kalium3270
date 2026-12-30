@@ -25,9 +25,9 @@ const (
 const (
 	eConnect, eDeviceType, eFunctions, eIS, eReason, eReject, eRequest, eSend = 1, 2, 3, 4, 5, 6, 7, 8
 
-	funcBindImage, funcResponses, funcSysReq = 0, 2, 4
+	funcBindImage, funcDataStream, funcResponses, funcSCS, funcSysReq = 0, 1, 2, 3, 4
 
-	dt3270, dtResponse, dtBind, dtUnbind, dtNVT, dtSSCP = 0, 2, 3, 4, 5, 7
+	dt3270, dtSCS, dtResponse, dtBind, dtUnbind, dtNVT, dtSSCP, dtPrintEOJ = 0, 1, 2, 3, 4, 5, 7, 8
 
 	rspErrorOnly, rspAlways  = 1, 2
 	rspPositive, rspNegative = 0, 1
@@ -51,6 +51,9 @@ func (s *Session) in3270() bool {
 	if s.us[optTN3270E] {
 		return s.functionsDone
 	}
+	if s.printer != nil && s.printer.cfg.Associate {
+		return false
+	}
 	return s.sentTType && s.us[optBinary] && s.them[optBinary] && s.us[optEOR] && s.them[optEOR]
 }
 
@@ -62,10 +65,18 @@ func (s *Session) read() error {
 			if s.us[optTN3270E] || s.startTLS && !s.secure {
 				return nil
 			}
+			if s.printer != nil {
+				return ErrNotSupported
+			}
 			s.mu.Lock()
+			if s.transfer != nil {
+				s.transfer.finish(errors.New("kalium3270: transfer interrupted by NVT mode"))
+				s.transfer = nil
+			}
 			if !s.screen.nvt {
 				s.keys, s.keyBytes = nil, 0
 			}
+			s.implicit()
 			s.screen.writeNVT([]byte{b})
 			s.mu.Unlock()
 			s.changed()
@@ -144,6 +155,7 @@ func (s *Session) subnegotiation() (sub []byte, err error) {
 
 // option answers only state changes, so negotiation cannot loop.
 func (s *Session) option(cmd, opt byte) error {
+	s.trace("option", opt, cmd, 0)
 	switch cmd {
 	case tnDO:
 		switch opt {
@@ -157,6 +169,9 @@ func (s *Session) option(cmd, opt byte) error {
 			s.us[opt] = true
 			return s.raw(tnIAC, tnWILL, opt, tnIAC, tnSB, opt, 1, tnIAC, tnSE)
 		case optBinary, optTType, optEOR, optTN3270E, optSGA:
+			if opt == optTN3270E && s.disableTN3270E {
+				return s.raw(tnIAC, tnWONT, opt)
+			}
 			if s.us[opt] {
 				return nil
 			}
@@ -206,7 +221,12 @@ func (s *Session) setUs(opt byte, on bool) {
 		s.mu.Lock()
 		s.tn3270e = on
 		if !on {
+			s.bindInfo = BindInfo{}
 			s.responses, s.sysReq, s.functionsDone = false, false, false
+			s.luIndex = 0
+			if len(s.luNames) > 0 {
+				s.requestedLU = s.luNames[0]
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -226,7 +246,11 @@ func (s *Session) sub(b []byte) error {
 		return s.upgradeTLS()
 	}
 	if len(b) >= 2 && b[0] == optTType && b[1] == ttypeSEND && s.us[optTType] {
-		name := fmt.Sprintf("IBM-3279-%d-E", s.model)
+		if s.sentTType && len(s.luNames) > 1 {
+			s.luIndex = (s.luIndex + 1) % len(s.luNames)
+			s.requestedLU = s.luNames[s.luIndex]
+		}
+		name := s.deviceType(false)
 		if s.requestedLU != "" {
 			name += "@" + s.requestedLU
 		}
@@ -239,27 +263,28 @@ func (s *Session) sub(b []byte) error {
 	switch {
 	case b[1] == eSend && b[2] == eDeviceType:
 		s.functionsDone = false
-		parts := [][]byte{{optTN3270E, eDeviceType, eRequest}, fmt.Appendf(nil, "IBM-3278-%d-E", s.model)}
-		if s.requestedLU != "" {
-			parts = append(parts, []byte{eConnect}, []byte(s.requestedLU))
-		}
-		return s.sendSub(parts...)
+		return s.requestDevice()
 	case b[1] == eDeviceType && b[2] == eIS:
 		if _, lu, ok := bytes.Cut(b[3:], []byte{eConnect}); ok {
 			s.mu.Lock()
 			s.lu = printable(lu)
 			s.mu.Unlock()
 		}
-		return s.sendSub([]byte{optTN3270E, eFunctions, eRequest}, functions)
+		return s.sendSub([]byte{optTN3270E, eFunctions, eRequest}, s.supportedFunctions())
 	case b[1] == eDeviceType && b[2] == eReject:
 		reason := -1
 		if len(b) >= 5 && b[3] == eReason {
 			reason = int(b[4])
 		}
+		if (reason == 0 || reason == 1 || reason == 3) && s.luIndex+1 < len(s.luNames) {
+			s.luIndex++
+			s.requestedLU = s.luNames[s.luIndex]
+			return s.requestDevice()
+		}
 		return fmt.Errorf("kalium3270: host rejected the device type or LU name (RFC 2355 reason %d)", reason)
 	case b[1] == eFunctions && (b[2] == eIS || b[2] == eRequest):
 		var agreed []byte
-		for _, f := range functions {
+		for _, f := range s.supportedFunctions() {
 			if bytes.IndexByte(b[3:], f) >= 0 {
 				agreed = append(agreed, f)
 			}
@@ -271,6 +296,13 @@ func (s *Session) sub(b []byte) error {
 			}
 			if err := s.sendSub([]byte{optTN3270E, eFunctions, eIS}, agreed); err != nil {
 				return err
+			}
+		}
+		if s.printer != nil {
+			s.printer.scsEnabled = slices.Contains(agreed, funcSCS)
+			s.printer.dsEnabled = slices.Contains(agreed, funcDataStream)
+			if !s.printer.scsEnabled && !s.printer.dsEnabled {
+				return errors.New("kalium3270: host negotiated no printer data stream")
 			}
 		}
 		s.mu.Lock()
@@ -305,36 +337,80 @@ func (s *Session) record(rec []byte) error {
 		dataType, rspFlag, seq = rec[0], rec[2], binary.BigEndian.Uint16(rec[3:])
 		rec = rec[headerLen:]
 	}
+	var command byte
+	if dataType == dt3270 && len(rec) > 0 {
+		switch rec[0] {
+		case cmdW, cmdEW, cmdEWA, cmdWSF, cmdEAU, cmdRB, cmdRM, cmdRMA:
+			command = rec[0]
+		}
+	}
+	s.trace("record", dataType, command, 0)
 	var reply []byte
 	var err error
 	s.wmu.Lock()
 	defer s.changed()
 	defer s.wmu.Unlock()
+	if s.printer != nil {
+		return s.printRecord(dataType, rspFlag, seq, rec, e)
+	}
 	s.mu.Lock()
 	responses := s.responses
+	transfer := s.transfer
 	switch dataType {
 	case dt3270:
-		reply, err = s.screen.apply(rec)
+		s.mu.Unlock()
+		reply, err = s.process3270(rec)
+		s.mu.Lock()
 	case dtBind:
+		if s.transfer != nil {
+			s.transfer.finish(errors.New("kalium3270: transfer interrupted by BIND"))
+			s.transfer = nil
+		}
 		s.keys, s.keyBytes = nil, 0
-		err = s.screen.bind(rec)
+		err = s.acceptBind(rec)
 	case dtNVT:
+		if s.transfer != nil {
+			s.transfer.finish(errors.New("kalium3270: transfer interrupted by NVT mode"))
+			s.transfer = nil
+		}
 		s.keys, s.keyBytes = nil, 0
+		s.implicit()
 		s.screen.writeNVT(rec)
 	case dtSSCP:
 		if !s.screen.sscp {
+			if s.transfer != nil {
+				s.transfer.finish(errors.New("kalium3270: transfer interrupted by SSCP-LU mode"))
+				s.transfer = nil
+			}
 			s.keys, s.keyBytes = nil, 0
 		}
+		s.implicit()
 		s.screen.writeSSCP(rec)
 	case dtUnbind:
+		if s.transfer != nil {
+			s.transfer.finish(errors.New("kalium3270: transfer interrupted by UNBIND"))
+			s.transfer = nil
+		}
 		s.keys, s.keyBytes = nil, 0
+		s.implicit()
+		s.bindInfo = BindInfo{}
 		s.screen.defaultRows, s.screen.defaultCols = 24, 80
 		s.screen.altRows, s.screen.altCols = s.screen.maxRows, s.screen.maxCols
 		s.screen.erase(false)
 		s.screen.lock = LockSystem
 	}
+	if dataType == dt3270 && err == nil {
+		s.responseTime()
+	} else if dataType != dt3270 {
+		s.sentAt = time.Time{}
+		s.lastResponse = 0
+	}
 	s.mu.Unlock()
 
+	if err != nil && transfer != nil {
+		transfer.completing = false
+		reply = transfer.fail(err, transfer.lastRequest)
+	}
 	// A bad record gets a negative response, not a disconnect.
 	if responses && (dataType == dt3270 || dataType == dtBind) && (rspFlag == rspAlways || rspFlag == rspErrorOnly && err != nil) {
 		flag := byte(rspPositive)
@@ -348,10 +424,16 @@ func (s *Session) record(rec []byte) error {
 	}
 	if reply != nil {
 		if err := s.sendLocked([]byte{dt3270, 0, 0}, reply); err != nil {
+			if transfer != nil {
+				transfer.finishReply(err)
+			}
 			return err
 		}
 	}
 	if err == nil {
+		if transfer != nil {
+			transfer.finishReply(nil)
+		}
 		return s.drainKeys()
 	}
 	return nil
@@ -439,5 +521,41 @@ func (s *Session) upgradeTLS() error {
 	s.br = bufio.NewReader(t)
 	s.us, s.them = [256]bool{}, [256]bool{}
 	s.sentTType, s.functionsDone, s.secure = false, false, true
+	s.luIndex = 0
+	if len(s.luNames) > 0 {
+		s.requestedLU = s.luNames[0]
+	}
 	return nil
+}
+
+func (s *Session) deviceType(extended bool) string {
+	if s.terminalType != "" {
+		return s.terminalType
+	}
+	if s.printer != nil {
+		return "IBM-3287-1"
+	}
+	if extended {
+		return fmt.Sprintf("IBM-3278-%d-E", s.model)
+	}
+	return fmt.Sprintf("IBM-3279-%d-E", s.model)
+}
+
+func (s *Session) requestDevice() error {
+	parts := [][]byte{{optTN3270E, eDeviceType, eRequest}, []byte(s.deviceType(true))}
+	if s.requestedLU != "" {
+		assoc := byte(eConnect)
+		if s.printer != nil && s.printer.cfg.Associate {
+			assoc = 0
+		}
+		parts = append(parts, []byte{assoc}, []byte(s.requestedLU))
+	}
+	return s.sendSub(parts...)
+}
+
+func (s *Session) supportedFunctions() []byte {
+	if s.printer != nil {
+		return []byte{funcBindImage, funcDataStream, funcResponses, funcSCS}
+	}
+	return functions
 }

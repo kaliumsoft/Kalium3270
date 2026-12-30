@@ -54,18 +54,22 @@ func style(c kalium3270.Cell) string {
 	case kalium3270.HighlightUnderline:
 		s += ";4"
 	}
-	if c.Underline && c.Highlight != kalium3270.HighlightUnderline {
+	if c.Outline&kalium3270.OutlineTop != 0 {
+		s += ";53"
+	}
+	if (c.Underline || c.Outline&kalium3270.OutlineBottom != 0) && c.Highlight != kalium3270.HighlightUnderline {
 		s += ";4"
 	}
 	return s + "m"
 }
 
 var lockText = map[kalium3270.Lock]string{
-	kalium3270.LockSystem:    "X SYSTEM",
-	kalium3270.LockProtected: "X PROTECTED",
-	kalium3270.LockNumeric:   "X NUMERIC",
-	kalium3270.LockOverflow:  "X OVERFLOW",
-	kalium3270.LockInput:     "X INPUT",
+	kalium3270.LockSystem:     "X SYSTEM",
+	kalium3270.LockProtected:  "X PROTECTED",
+	kalium3270.LockNumeric:    "X NUMERIC",
+	kalium3270.LockOverflow:   "X OVERFLOW",
+	kalium3270.LockValidation: "X VALIDATE",
+	kalium3270.LockInput:      "X INPUT",
 }
 
 func (t *Terminal) status(sc kalium3270.Screen, prefix bool) string {
@@ -85,18 +89,30 @@ func (t *Terminal) status(sc kalium3270.Screen, prefix bool) string {
 	if composeError {
 		pre = "X CHARACTER"
 	}
+	if sc.Transfer {
+		pre = fmt.Sprintf("TRANSFER %d bytes", sc.TransferBytes)
+	}
 	mode := fmt.Sprintf("3270-%d", t.s.Model())
 	if sc.NVT {
 		mode = "NVT"
 	}
+	extra := ""
+	if sc.PendingKeys > 0 {
+		extra = fmt.Sprintf(" TYPEAHEAD %d", sc.PendingKeys)
+	}
+	if sc.ResponseTime > 0 {
+		extra += fmt.Sprintf(" %dms", sc.ResponseTime.Milliseconds())
+	}
 	return fmt.Sprintf("%s %-8s %-11s %-6s %-2s %02d/%03d", mode, t.s.LUName(), lockText[sc.Lock], ins, pre,
-		sc.Cursor/sc.Cols+1, sc.Cursor%sc.Cols+1)
+		sc.Cursor/sc.Cols+1, sc.Cursor%sc.Cols+1) + extra
 }
 
 // render draws the whole screen as one synchronized update.
 func (t *Terminal) render() []byte {
 	sc := t.s.Snapshot()
 	t.mu.Lock()
+	sc = t.frame(sc)
+	opt, offset := t.options, t.offset
 	rows, cols, prefix := t.rows, t.cols, t.prefix
 	t.mu.Unlock()
 	if rows == 0 {
@@ -125,6 +141,26 @@ func (t *Terminal) render() []byte {
 		last := ""
 		for col := range width {
 			c := sc.At(row, col)
+			if c.DBCS == kalium3270.DBCSTrail && col > 0 && sc.At(row, col-1).DBCS == kalium3270.DBCSLead {
+				continue
+			}
+			if c.DBCS == kalium3270.DBCSLead && (col+1 >= width || sc.At(row, col+1).DBCS != kalium3270.DBCSTrail) {
+				c.DBCS = kalium3270.SingleByte
+				c.Rune = ' '
+			}
+			if opt.Crosshair && (sc.Cursor/sc.Cols == row || sc.Cursor%sc.Cols == col) {
+				c.Highlight = kalium3270.HighlightReverse
+			}
+			if opt.Uppercase {
+				c.Rune = unicode.ToUpper(c.Rune)
+			}
+			if opt.VisibleControls && !c.Hidden {
+				if c.FieldStart {
+					c.Rune = '¶'
+				} else if c.Control != 0 {
+					c.Rune = c.Control
+				}
+			}
 			if s := style(c); s != last {
 				out, last = append(out, s...), s
 			}
@@ -133,11 +169,17 @@ func (t *Terminal) render() []byte {
 				r = ' '
 			}
 			out = append(out, string(r)...)
+			if c.DBCS == kalium3270.DBCSLead && col+2 < width {
+				out = fmt.Appendf(out, "\x1b[%d;%dH", row+1, col+3)
+			}
 		}
 		eraseLine(width)
 	}
 	if rows > sc.Rows {
 		line := t.status(sc, prefix)
+		if offset > 0 {
+			line = fmt.Sprintf("HISTORY %d  %s", offset, line)
+		}
 		line = line[:min(len(line), cols)]
 		out = fmt.Appendf(out, "\x1b[%d;1H%s%s", sc.Rows+1, plain, line)
 		eraseLine(len(line))
@@ -145,7 +187,7 @@ func (t *Terminal) render() []byte {
 			out = fmt.Appendf(out, "\x1b[%d;1H\x1b[J", sc.Rows+2)
 		}
 	}
-	if row, col := sc.Cursor/sc.Cols, sc.Cursor%sc.Cols; row < rows && col < cols {
+	if row, col := sc.Cursor/sc.Cols, sc.Cursor%sc.Cols; offset == 0 && row < rows && col < cols {
 		out = fmt.Appendf(out, "\x1b[%d;%dH\x1b[?25h", row+1, col+1)
 	}
 	out = append(out, "\x1b[?2026l"...)

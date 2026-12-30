@@ -23,7 +23,7 @@ func (s *screen) editable() error {
 	if s.lock != Unlocked {
 		return ErrLocked
 	}
-	if s.protected(s.cursor) {
+	if (s.sscp && s.cursor < s.sscpStart) || s.protected(s.cursor) {
 		s.lock = LockProtected
 		return ErrProtected
 	}
@@ -33,7 +33,32 @@ func (s *screen) editable() error {
 func (s *screen) setMDT(p int) {
 	if f := s.field(p); f >= 0 {
 		s.buf[f].fa |= faMDT
+		s.buf[f].edited = true
+		s.buf[f].primed = s.buf[f].validation != 0
+	} else {
+		s.dirty = true
 	}
+}
+
+// Multi-character input can cross a validation boundary before the last rune.
+func (s *screen) enterText(text string) ([]byte, error) {
+	if !s.validation {
+		return nil, s.editMixed(func() error { return s.typeText(text) })
+	}
+	for len(text) > 0 {
+		_, n := utf8.DecodeRuneInString(text)
+		if text[0] >= 'A' && text[0] <= 'Z' && strings.HasPrefix(text[n:], "\u0332") {
+			n += len("\u0332")
+		}
+		out, err := s.checkedKey(func(sc *screen) ([]byte, error) {
+			return nil, sc.editMixed(func() error { return sc.typeText(text[:n]) })
+		})
+		if out != nil || err != nil {
+			return out, err
+		}
+		text = text[n:]
+	}
+	return nil, nil
 }
 
 func (s *screen) typeText(text string) error {
@@ -54,6 +79,12 @@ func (s *screen) typeText(text string) error {
 		c, ok := s.encode(r)
 		if underlined {
 			c, ok = cell{ch: aplLetter(r), ge: true}, true
+		}
+		if !underlined && s.page != nil && s.page.encode[r] > 255 {
+			if err := s.putWide(s.page.encode[r]); err != nil {
+				return err
+			}
+			continue
 		}
 		if !ok {
 			return ErrUnmappable
@@ -81,6 +112,20 @@ func (s *screen) fieldEnd() (ps []int) {
 // makeRoom shifts the field right from the cursor up to its first null.
 func (s *screen) makeRoom() bool {
 	ps := s.fieldEnd()
+	if s.nullSpace {
+		if len(ps) == 0 {
+			return false
+		}
+		last := ps[len(ps)-1]
+		if s.buf[last].ch != 0 && s.buf[last].ch != 0x40 {
+			return false
+		}
+		s.fillNullSpaces(s.inputField())
+		for i := len(ps) - 1; i > 0; i-- {
+			s.buf[ps[i]] = s.buf[ps[i-1]]
+		}
+		return true
+	}
 	for i, p := range ps {
 		if s.buf[p].ch == 0 {
 			for ; i > 0; i-- {
@@ -118,10 +163,28 @@ func (s *screen) delete() error {
 		return err
 	}
 	ps := s.fieldEnd()
+	count := 1
+	if s.page != nil && s.buf[s.cursor].ch == si {
+		s.cursor = s.dec(s.cursor)
+		s.alignCursor()
+		return s.delete()
+	}
+	if s.buf[s.cursor].pair == DBCSLead {
+		count = 2
+		if s.buf[s.dec(s.cursor)].ch == so && len(ps) >= 3 && s.buf[ps[2]].ch == si {
+			s.cursor = s.dec(s.cursor)
+			ps = s.fieldEnd()
+			count = 4
+		}
+	} else if s.buf[s.cursor].ch == so && s.page != nil {
+		for count < len(ps) && s.buf[ps[count-1]].ch != si {
+			count++
+		}
+	}
 	for i, p := range ps {
 		c := cell{}
-		if i+1 < len(ps) {
-			c = s.buf[ps[i+1]]
+		if i+count < len(ps) {
+			c = s.buf[ps[i+count]]
 		}
 		s.buf[p] = c
 	}
@@ -134,17 +197,38 @@ func (s *screen) backspace() error {
 	if err := s.editable(); err != nil {
 		return err
 	}
+	if s.sscp && s.cursor == s.sscpStart {
+		return nil
+	}
 	p := s.dec(s.cursor)
 	if s.buf[p].isFA || (s.cursor == 0 && s.field(0) < 0) {
 		return nil
 	}
+	if s.page != nil && s.buf[p].ch == si {
+		p = s.dec(p)
+	}
 	s.cursor = p
+	s.alignCursor()
 	return s.delete()
 }
 
 func (s *screen) eraseEOF() error {
 	if err := s.editable(); err != nil {
 		return err
+	}
+	if s.page != nil && (s.buf[s.cursor].pair == DBCSLead || s.buf[s.cursor].ch == si) {
+		p := s.cursor
+		for range s.buf {
+			p = s.dec(p)
+			if s.buf[p].isFA || s.buf[p].ch == si {
+				break
+			}
+			if s.buf[p].ch == so {
+				s.buf[s.cursor] = cell{ch: si}
+				s.cursor = s.inc(s.cursor)
+				break
+			}
+		}
 	}
 	for _, p := range s.fieldEnd() {
 		s.buf[p] = cell{}
@@ -156,6 +240,11 @@ func (s *screen) eraseEOF() error {
 func (s *screen) eraseInput() error {
 	if s.lock != Unlocked {
 		return ErrLocked
+	}
+	if s.sscp {
+		clear(s.buf[s.sscpStart:])
+		s.cursor = s.sscpStart
+		return nil
 	}
 	s.eraseAllUnprotected()
 	return nil
@@ -179,6 +268,11 @@ func (s *screen) home() { s.cursor = s.firstInput(len(s.buf) - 1) }
 
 func (s *screen) move(delta int) {
 	s.cursor = (s.cursor + delta + len(s.buf)) % len(s.buf)
+	if delta == 1 && s.buf[s.cursor].pair == DBCSTrail {
+		s.cursor = s.inc(s.cursor)
+	} else {
+		s.alignCursor()
+	}
 }
 
 func (s *screen) setCursor(row, col int) error {
@@ -186,6 +280,7 @@ func (s *screen) setCursor(row, col int) error {
 		return ErrRange
 	}
 	s.cursor = row*s.cols + col
+	s.alignCursor()
 	return nil
 }
 
@@ -193,6 +288,11 @@ func (s *screen) setCursor(row, col int) error {
 func (s *screen) attention(aid byte) ([]byte, error) {
 	if s.lock != Unlocked {
 		return nil, ErrLocked
+	}
+	if s.validation && (aid == aidEnter || aid >= 0xf1 || aid >= 0xc1 && aid <= 0xcc || aid >= 0x7a && aid <= 0x7c) {
+		if err := s.checkEntry(); err != nil {
+			return nil, err
+		}
 	}
 	if s.sscp {
 		switch aid {
@@ -215,6 +315,18 @@ func (s *screen) attention(aid byte) ([]byte, error) {
 }
 
 func (s *screen) putCharacter(c cell, advance bool) error {
+	if s.page != nil {
+		if s.buf[s.cursor].ch == si {
+			s.cursor = s.inc(s.cursor)
+			if s.protected(s.cursor) {
+				s.cursor = s.dec(s.cursor)
+				return ErrOverflow
+			}
+		}
+		if s.buf[s.cursor].pair != SingleByte || s.buf[s.cursor].ch == so {
+			return ErrUnmappable
+		}
+	}
 	if s.insert && !s.makeRoom() {
 		s.lock = LockOverflow
 		return ErrOverflow
@@ -227,6 +339,10 @@ func (s *screen) putCharacter(c cell, advance bool) error {
 	if !advance {
 		return nil
 	}
+	s.advance()
+	return nil
+}
+func (s *screen) advance() {
 	s.cursor = s.inc(s.cursor)
 	if c := s.buf[s.cursor]; c.isFA {
 		if c.fa&(faProtected|faNumeric) == faProtected|faNumeric { // auto-skip
@@ -235,7 +351,6 @@ func (s *screen) putCharacter(c cell, advance bool) error {
 			s.cursor = s.inc(s.cursor)
 		}
 	}
-	return nil
 }
 
 func (s *screen) special(ch byte, dup bool) error {

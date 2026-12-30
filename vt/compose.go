@@ -39,6 +39,11 @@ func (t *Terminal) composeKey(r rune) bool {
 	if special := map[string]string{"<<": "«", ">>": "»", "ss": "ß", "/o": "ø", "/O": "Ø", "ae": "æ", "AE": "Æ", "oc": "©", "or": "®", "!!": "¡", "??": "¿", "c/": "¢", "L-": "£", "ox": "¤"}[string([]rune{first, r})]; special != "" {
 		text = special
 	}
+	t.mu.Lock()
+	if custom, ok := t.options.Compose[[2]rune{first, r}]; ok {
+		text = string(custom)
+	}
+	t.mu.Unlock()
 	valid := len([]rune(text)) == 1
 	if valid {
 		valid = t.s.Type(text) == nil

@@ -2,6 +2,7 @@ package kalium3270
 
 import (
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/text/encoding/charmap"
@@ -43,12 +44,16 @@ const (
 
 // Cell is one screen position.
 type Cell struct {
+	DBCS       DBCSState
+	Control    rune // printable diagnostic symbol for a display control
 	Rune       rune // never a control character; ' ' for nulls, attributes and hidden text
 	Color      Color
 	Background Color
 	Highlight  Highlight
 	Underline  bool // the glyph itself is underlined (APL alphabetics)
 
+	Validation byte // mandatory fill, mandatory entry and trigger flags
+	Outline    byte // field border flags
 	FieldStart bool // the position holds a field attribute
 	// The rest describe the field containing the cell; all false on unformatted screens.
 	Protected   bool
@@ -63,28 +68,39 @@ type Lock uint8
 
 // Keyboard states.
 const (
-	Unlocked      Lock = iota
-	LockSystem         // waiting for the host
-	LockProtected      // operator error: input into a protected position (Reset clears)
-	LockNumeric        // operator error: non-numeric input into a numeric field (Reset clears)
-	LockOverflow       // operator error: no room to insert into the field (Reset clears)
-	LockInput          // a queued key could not be applied (Reset clears)
+	Unlocked       Lock = iota
+	LockSystem          // waiting for the host
+	LockProtected       // operator error: input into a protected position (Reset clears)
+	LockNumeric         // operator error: non-numeric input into a numeric field (Reset clears)
+	LockOverflow        // operator error: no room to insert into the field (Reset clears)
+	LockInput           // a queued key could not be applied (Reset clears)
+	LockValidation      // field exit or entry failed
 )
 
 // Screen is a snapshot of the display.
 type Screen struct {
-	Rows, Cols int
-	NVT        bool   // the host is using a text-mode Telnet session
-	Cells      []Cell // row-major, Rows*Cols
-	Cursor     int    // index into Cells
-	Formatted  bool
-	Lock       Lock
-	Insert     bool   // insert mode is on
-	Alarms     uint64 // increments each time the host sounds the alarm
+	PendingKeys  int           // queued operator actions
+	ResponseTime time.Duration // time from last AID to keyboard restore
+	Partition    byte          // active partition identifier
+
+	Rows, Cols    int
+	Transfer      bool   // terminal input is reserved for an IND$FILE operation
+	TransferBytes int64  // local bytes processed by that operation
+	NVT           bool   // the host is using a text-mode Telnet session
+	Cells         []Cell // row-major, Rows*Cols
+	Cursor        int    // index into Cells
+	Formatted     bool
+	Lock          Lock
+	Insert        bool   // insert mode is on
+	Alarms        uint64 // increments each time the host sounds the alarm
 }
 
 // At returns the cell at a zero-based row and column.
 func (s Screen) At(row, col int) Cell { return s.Cells[row*s.Cols+col] }
+
+func (s Screen) validGrid() bool {
+	return s.Cols > 0 && s.Rows > 0 && len(s.Cells)%s.Cols == 0 && len(s.Cells)/s.Cols == s.Rows
+}
 
 // Text returns the screen as Rows lines separated by newlines.
 func (s Screen) Text() string {
@@ -109,16 +125,29 @@ const (
 
 // cell is a buffer position. On a field attribute, fg/bg/hl are the field's.
 type cell struct {
-	ch         byte // EBCDIC
-	rune       rune // NVT display character
-	ge         bool // ch is from the graphic escape set (CP310)
-	cs         byte // character-set attribute; zero inherits the field
-	isFA       bool
-	fa         byte
-	fg, bg, hl byte // raw extended attribute values, 0 = default
+	validation, outline byte
+	primed              bool
+	pair                DBCSState
+	ch                  byte // EBCDIC
+	rune                rune // NVT display character
+	ge                  bool // ch is from the graphic escape set (CP310)
+	cs                  byte // character-set attribute; zero inherits the field
+	bold                bool
+	edited              bool // field modified by local input, rather than a host-set MDT
+	isFA                bool
+	fa                  byte
+	fg, bg, hl          byte // raw extended attribute values, 0 = default
 }
 
 type screen struct {
+	explicit                                     bool
+	pid                                          byte
+	view                                         viewport
+	baseRows, baseCols, baseAltRows, baseAltCols int
+
+	validation               bool
+	resume                   int // deferred trigger cursor plus one
+	page                     *mixedPage
 	cp                       *charmap.Charmap
 	buf                      []cell
 	rows, cols               int
@@ -136,6 +165,8 @@ type screen struct {
 	replyAttrs               []byte
 	sscp                     bool // SSCP-LU session active
 	sscpStart                int  // start of SSCP-LU operator input
+	nullSpace                bool
+	dirty                    bool // unformatted buffer modified by local input
 }
 
 var modelSizes = map[int][2]int{2: {24, 80}, 3: {32, 80}, 4: {43, 80}, 5: {27, 132}}
@@ -156,6 +187,9 @@ func (s *screen) erase(alternate bool) {
 	s.buf = make([]cell, s.rows*s.cols)
 	s.cursor, s.sscp, s.sscpStart = 0, false, 0
 	s.nvt, s.nvtState = false, nvtState{}
+	s.dirty = false
+	s.validation = false
+	s.resume = 0
 }
 
 func (s *screen) inc(p int) int { return (p + 1) % len(s.buf) }
@@ -214,9 +248,11 @@ func (s *screen) eraseUnprotected(start, stop int) {
 }
 
 func (s *screen) resetMDT(unprotectedOnly bool) {
+	s.dirty = false
 	for i := range s.buf {
 		if c := &s.buf[i]; c.isFA && (!unprotectedOnly || c.fa&faProtected == 0) {
 			c.fa &^= faMDT
+			c.edited = false
 		}
 	}
 }
@@ -238,6 +274,9 @@ func (s *screen) decode(c cell) rune {
 		return ' '
 	}
 	// The host is untrusted: control characters must never reach a renderer.
+	if s.page != nil {
+		return s.page.decode(uint16(c.ch))
+	}
 	if r := s.cp.DecodeByte(c.ch); !unicode.IsControl(r) {
 		return r
 	}
@@ -271,7 +310,7 @@ func pick(a, b byte) byte {
 }
 
 func (s *screen) snapshot() Screen {
-	out := Screen{Rows: s.rows, Cols: s.cols, NVT: s.nvt, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
+	out := Screen{Partition: s.pid, Rows: s.rows, Cols: s.cols, NVT: s.nvt, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
 	var fa cell
 	if f := s.field(len(s.buf) - 1); f >= 0 {
 		fa, out.Formatted = s.buf[f], true
@@ -282,11 +321,13 @@ func (s *screen) snapshot() Screen {
 		}
 		o := &out.Cells[i]
 		o.Rune = ' '
+		o.Intensified = c.bold
 		o.Color = colorOf(pick(c.fg, fa.fg))
 		o.Background = colorOf(pick(c.bg, fa.bg))
 		o.Highlight = highlightOf(pick(c.hl, fa.hl))
 		o.FieldStart = c.isFA
 		if out.Formatted {
+			o.Validation, o.Outline = fa.validation, fa.outline
 			o.Protected = fa.fa&faProtected != 0
 			o.Numeric = fa.fa&faNumeric != 0
 			o.Hidden = fa.fa&faDisplay == faDisplay
@@ -297,8 +338,27 @@ func (s *screen) snapshot() Screen {
 			if c.cs == 0 {
 				c.cs = fa.cs
 			}
-			o.Rune = s.decode(c)
-			o.Underline = (c.ge || c.cs == 0xf1) && aplUnderlined(c.ch)
+			o.DBCS = c.pair
+			if !s.nvt && c.pair == SingleByte && !c.ge {
+				switch c.ch {
+				case 0:
+					o.Control = '·'
+				case so:
+					o.Control = '<'
+				case si:
+					o.Control = '>'
+				}
+			}
+			switch c.pair {
+			case DBCSLead:
+				if s.page != nil && s.buf[s.inc(i)].pair == DBCSTrail {
+					o.Rune = s.page.decode(uint16(c.ch)<<8 | uint16(s.buf[s.inc(i)].ch))
+				}
+			case DBCSTrail:
+			default:
+				o.Rune = s.decode(c)
+			}
+			o.Underline = c.pair == SingleByte && (c.ge || c.cs == 0xf1) && aplUnderlined(c.ch)
 		}
 	}
 	return out
