@@ -76,6 +76,7 @@ func (s *Session) implicit() {
 	if s.parts == nil {
 		return
 	}
+	s.discardQueuedInput()
 	p := s.screen
 	s.parts = nil
 	s.screen = &screen{maxRows: p.maxRows, maxCols: p.maxCols, defaultRows: p.baseRows, defaultCols: p.baseCols, altRows: p.baseAltRows, altCols: p.baseAltCols, cp: p.cp, page: p.page, nullSpace: p.nullSpace, lock: LockSystem, aid: aidNone}
@@ -120,6 +121,7 @@ func (s *Session) createPartition(b []byte) error {
 	s.parts[p.pid] = p
 	if len(s.parts) == 1 || base.pid == p.pid {
 		s.screen = p
+		s.discardQueuedInput()
 	}
 	return nil
 }
@@ -190,6 +192,7 @@ func (s *Session) routeSF(sf []byte) ([]byte, error) {
 			return nil, errData
 		}
 		s.screen = p
+		s.discardQueuedInput()
 	case sfDestroy:
 		if len(b) != 1 || !p.explicit {
 			return nil, errData
@@ -198,6 +201,7 @@ func (s *Session) routeSF(sf []byte) ([]byte, error) {
 		if len(s.parts) == 0 {
 			s.implicit()
 		} else if s.screen == p {
+			s.discardQueuedInput()
 			for n := 1; n <= 127; n++ {
 				if next := s.parts[byte((int(pid)+n)%127)]; next != nil {
 					s.screen = next

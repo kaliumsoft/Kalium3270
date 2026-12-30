@@ -5,6 +5,13 @@ type queuedKey struct {
 	bytes int
 }
 
+// discardQueuedInput removes any keys held in the typeahead queue. It is
+// called whenever the active partition changes or is replaced, so queued
+// input cannot be applied to the wrong screen.
+func (s *Session) discardQueuedInput() {
+	s.keys, s.keyBytes = nil, 0
+}
+
 func (s *Session) key(apply func(*screen) ([]byte, error), size int) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
