@@ -261,6 +261,7 @@ func (s *screen) orders(d []byte) error {
 			if a == nil {
 				return errData
 			}
+			s.formatted = true
 			put(cell{isFA: true, fa: a[0] & 0x3f})
 		case orderSFE, orderMF:
 			n := next(1)
@@ -284,6 +285,7 @@ func (s *screen) orders(d []byte) error {
 				s.validation = true
 			}
 			c.ge = false
+			s.formatted = true
 			put(c)
 		case orderSA:
 			p := next(2)
