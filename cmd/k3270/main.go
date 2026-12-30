@@ -29,6 +29,10 @@ func main() {
 
 func run() error {
 	useTLS := flag.Bool("tls", false, "connect with TLS (certificates are verified)")
+	startTLS := flag.Bool("starttls", false, "require a Telnet STARTTLS upgrade (certificates are verified)")
+	rowsFlag := flag.Int("rows", 0, "alternate screen rows (requires -cols)")
+	colsFlag := flag.Int("cols", 0, "alternate screen columns (requires -rows)")
+	typeahead := flag.Bool("typeahead", false, "queue keyboard input while waiting for the host")
 	model := flag.Int("model", 2, "3270 model: 2, 3, 4 or 5")
 	lu := flag.String("lu", "", "logical unit name")
 	codepage := flag.String("codepage", "037", "host code page: 037, 1047 or 1140")
@@ -41,7 +45,11 @@ func run() error {
 		flag.Usage()
 		os.Exit(2)
 	}
-	cfg := kalium3270.Config{Address: flag.Arg(0), Model: *model, LUName: *lu}
+	if *useTLS && *startTLS {
+		return fmt.Errorf("use either -tls or -starttls")
+	}
+	cfg := kalium3270.Config{Address: flag.Arg(0), Model: *model, LUName: *lu,
+		StartTLS: *startTLS, Rows: *rowsFlag, Cols: *colsFlag, Typeahead: *typeahead}
 	cfg.CodePage = map[string]*charmap.Charmap{
 		"037": charmap.CodePage037, "1047": charmap.CodePage1047, "1140": charmap.CodePage1140,
 	}[*codepage]

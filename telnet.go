@@ -1,21 +1,24 @@
 package kalium3270
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"time"
 )
 
 // Telnet commands and options.
 const (
-	tnSE, tnBRK, tnIP, tnAO, tnSB           = 240, 243, 244, 245, 250
-	tnWILL, tnWONT, tnDO, tnDONT, tnIAC     = 251, 252, 253, 254, 255
-	tnEOR                                   = 239
-	optBinary, optTType, optEOR, optTN3270E = 0, 24, 25, 40
-	ttypeIS, ttypeSEND                      = 0, 1
+	tnSE, tnBRK, tnIP, tnAO, tnSB                                         = 240, 243, 244, 245, 250
+	tnWILL, tnWONT, tnDO, tnDONT, tnIAC                                   = 251, 252, 253, 254, 255
+	tnEOR                                                                 = 239
+	optBinary, optEcho, optSGA, optTType, optEOR, optTN3270E, optStartTLS = 0, 1, 3, 24, 25, 40, 46
+	ttypeIS, ttypeSEND                                                    = 0, 1
 )
 
 // TN3270E (RFC 2355).
@@ -24,7 +27,7 @@ const (
 
 	funcBindImage, funcResponses, funcSysReq = 0, 2, 4
 
-	dt3270, dtResponse, dtUnbind, dtSSCP = 0, 2, 4, 7
+	dt3270, dtResponse, dtBind, dtUnbind, dtNVT, dtSSCP = 0, 2, 3, 4, 5, 7
 
 	rspErrorOnly, rspAlways  = 1, 2
 	rspPositive, rspNegative = 0, 1
@@ -56,7 +59,18 @@ func (s *Session) read() error {
 	var rec []byte
 	data := func(b byte) error {
 		if !s.in3270() {
-			return nil // NVT text before negotiation is discarded
+			if s.us[optTN3270E] || s.startTLS && !s.secure {
+				return nil
+			}
+			s.mu.Lock()
+			if !s.screen.nvt {
+				s.keys, s.keyBytes = nil, 0
+			}
+			s.screen.writeNVT([]byte{b})
+			s.mu.Unlock()
+			s.changed()
+			s.markReady()
+			return nil
 		}
 		if len(rec) >= maxRecord {
 			return errTooLong
@@ -102,7 +116,7 @@ func (s *Session) read() error {
 			return err
 		}
 		if s.in3270() {
-			s.readyOnce.Do(func() { close(s.ready) })
+			s.markReady()
 		}
 	}
 }
@@ -133,7 +147,16 @@ func (s *Session) option(cmd, opt byte) error {
 	switch cmd {
 	case tnDO:
 		switch opt {
-		case optBinary, optTType, optEOR, optTN3270E:
+		case optStartTLS:
+			if !s.startTLS || s.secure {
+				return s.raw(tnIAC, tnWONT, opt)
+			}
+			if s.us[opt] {
+				return nil
+			}
+			s.us[opt] = true
+			return s.raw(tnIAC, tnWILL, opt, tnIAC, tnSB, opt, 1, tnIAC, tnSE)
+		case optBinary, optTType, optEOR, optTN3270E, optSGA:
 			if s.us[opt] {
 				return nil
 			}
@@ -142,22 +165,35 @@ func (s *Session) option(cmd, opt byte) error {
 		}
 		return s.raw(tnIAC, tnWONT, opt)
 	case tnDONT:
+		if opt == optStartTLS && s.startTLS && !s.secure {
+			return errors.New("kalium3270: host refused required STARTTLS")
+		}
 		if s.us[opt] {
 			s.setUs(opt, false)
 			return s.raw(tnIAC, tnWONT, opt)
 		}
 	case tnWILL:
-		if opt == optBinary || opt == optEOR {
+		if opt == optBinary || opt == optEOR || opt == optEcho || opt == optSGA {
 			if s.them[opt] {
 				return nil
 			}
 			s.them[opt] = true
+			if opt == optEcho {
+				s.mu.Lock()
+				s.remoteEcho = true
+				s.mu.Unlock()
+			}
 			return s.raw(tnIAC, tnDO, opt)
 		}
 		return s.raw(tnIAC, tnDONT, opt)
 	case tnWONT:
 		if s.them[opt] {
 			s.them[opt] = false
+			if opt == optEcho {
+				s.mu.Lock()
+				s.remoteEcho = false
+				s.mu.Unlock()
+			}
 			return s.raw(tnIAC, tnDONT, opt)
 		}
 	}
@@ -183,6 +219,12 @@ func (s *Session) sendSub(parts ...[]byte) error {
 }
 
 func (s *Session) sub(b []byte) error {
+	if len(b) > 0 && b[0] == optStartTLS {
+		if len(b) != 2 || b[1] != 1 || !s.startTLS || !s.us[optStartTLS] || s.secure {
+			return errors.New("kalium3270: unexpected STARTTLS subnegotiation")
+		}
+		return s.upgradeTLS()
+	}
 	if len(b) >= 2 && b[0] == optTType && b[1] == ttypeSEND && s.us[optTType] {
 		name := fmt.Sprintf("IBM-3279-%d-E", s.model)
 		if s.requestedLU != "" {
@@ -265,32 +307,52 @@ func (s *Session) record(rec []byte) error {
 	}
 	var reply []byte
 	var err error
+	s.wmu.Lock()
+	defer s.changed()
+	defer s.wmu.Unlock()
 	s.mu.Lock()
 	responses := s.responses
 	switch dataType {
 	case dt3270:
 		reply, err = s.screen.apply(rec)
+	case dtBind:
+		s.keys, s.keyBytes = nil, 0
+		err = s.screen.bind(rec)
+	case dtNVT:
+		s.keys, s.keyBytes = nil, 0
+		s.screen.writeNVT(rec)
 	case dtSSCP:
+		if !s.screen.sscp {
+			s.keys, s.keyBytes = nil, 0
+		}
 		s.screen.writeSSCP(rec)
 	case dtUnbind:
-		s.screen.sscp, s.screen.lock = false, LockSystem
+		s.keys, s.keyBytes = nil, 0
+		s.screen.defaultRows, s.screen.defaultCols = 24, 80
+		s.screen.altRows, s.screen.altCols = s.screen.maxRows, s.screen.maxCols
+		s.screen.erase(false)
+		s.screen.lock = LockSystem
 	}
 	s.mu.Unlock()
-	s.changed()
 
 	// A bad record gets a negative response, not a disconnect.
-	if responses && dataType == dt3270 && (rspFlag == rspAlways || rspFlag == rspErrorOnly && err != nil) {
+	if responses && (dataType == dt3270 || dataType == dtBind) && (rspFlag == rspAlways || rspFlag == rspErrorOnly && err != nil) {
 		flag := byte(rspPositive)
 		if err != nil {
 			flag = rspNegative
 		}
 		// Data byte 0 is DEVICE-END when positive, COMMAND-REJECT when negative.
-		if err := s.send([]byte{dtResponse, 0, flag, byte(seq >> 8), byte(seq)}, []byte{0}); err != nil {
+		if err := s.sendLocked([]byte{dtResponse, 0, flag, byte(seq >> 8), byte(seq)}, []byte{0}); err != nil {
 			return err
 		}
 	}
 	if reply != nil {
-		return s.sendData(dt3270, reply)
+		if err := s.sendLocked([]byte{dt3270, 0, 0}, reply); err != nil {
+			return err
+		}
+	}
+	if err == nil {
+		return s.drainKeys()
 	}
 	return nil
 }
@@ -305,6 +367,11 @@ func (s *Session) sendData(dataType byte, payload []byte) error {
 func (s *Session) send(header, payload []byte) error {
 	s.wmu.Lock() // held across numbering and writing so sequence numbers stay in order
 	defer s.wmu.Unlock()
+	return s.sendLocked(header, payload)
+}
+
+// sendLocked requires wmu, keeping host responses ahead of keyboard input.
+func (s *Session) sendLocked(header, payload []byte) error {
 	s.mu.Lock()
 	e := s.tn3270e
 	if len(header) < headerLen {
@@ -337,4 +404,40 @@ func (s *Session) write(b []byte) error {
 	}
 	_, err := s.conn.Write(b)
 	return err
+}
+
+// markReady never exposes an unencrypted session when STARTTLS was requested.
+func (s *Session) markReady() {
+	if !s.startTLS || s.secure {
+		s.readyOnce.Do(func() { close(s.ready) })
+	}
+}
+
+// bufferedConn preserves TLS bytes read ahead by the Telnet reader.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (s *Session) upgradeTLS() error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	t := tls.Client(bufferedConn{s.conn, s.br}, s.tlsConfig)
+	if err := t.HandshakeContext(s.tlsContext); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	s.conn = t
+	s.tn3270e, s.responses, s.sysReq, s.remoteEcho = false, false, false, false
+	s.mu.Unlock()
+	s.br = bufio.NewReader(t)
+	s.us, s.them = [256]bool{}, [256]bool{}
+	s.sentTType, s.functionsDone, s.secure = false, false, true
+	return nil
 }

@@ -19,8 +19,17 @@ type Config struct {
 	// Address is host:port. It is not dialed when Conn is set, but still
 	// supplies the TLS server name.
 	Address string
-	// TLS enables TLS. Certificates are verified unless the caller's config says otherwise.
+	// TLS enables TLS. With StartTLS, it configures the upgrade instead.
+	// Certificates are verified unless the caller's config says otherwise.
 	TLS *tls.Config
+	// StartTLS requires a Telnet STARTTLS upgrade before returning a session.
+	StartTLS bool
+	// Rows and Cols set an oversized alternate screen; both must be set.
+	// Dimensions must be at least 24x80 and contain at most 16383 cells.
+	Rows, Cols int
+	// Typeahead queues keys while waiting for the host, up to 64 KiB/1024 actions.
+	// Reset discards queued keys. The default returns ErrLocked instead.
+	Typeahead bool
 	// Conn is an already-open connection to use. Dial takes ownership of it.
 	Conn net.Conn
 	// Model is the 3270 model: 2 (24x80, the default), 3 (32x80), 4 (43x80) or 5 (27x132).
@@ -46,26 +55,34 @@ type Session struct {
 
 	wmu sync.Mutex // serializes writes to conn
 
-	mu        sync.Mutex // guards the following
-	screen    *screen
-	lu        string
-	tn3270e   bool
-	responses bool
-	sysReq    bool
-	seq       uint16
-	closed    bool
-	err       error
+	mu         sync.Mutex // guards the following
+	screen     *screen
+	lu         string
+	tn3270e    bool
+	responses  bool
+	remoteEcho bool
+	sysReq     bool
+	seq        uint16
+	closed     bool
+	err        error
+	typeahead  bool
+	keys       []queuedKey
+	keyBytes   int
 
 	// Negotiation state, owned by the reader goroutine.
 	us, them      [256]bool
 	requestedLU   string
+	tlsConfig     *tls.Config
+	tlsContext    context.Context
+	startTLS      bool
+	secure        bool
 	sentTType     bool
 	functionsDone bool
 	readyOnce     sync.Once
 }
 
-// Dial connects and completes Telnet negotiation. ctx bounds only Dial; use
-// Close to end the session. On error, any supplied Conn is closed.
+// Dial connects and completes 3270 negotiation or receives initial NVT text.
+// ctx bounds only Dial; use Close to end the session. On error, any supplied Conn is closed.
 func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	conn := cfg.Conn
 	fail := func(err error) (*Session, error) {
@@ -89,6 +106,9 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	if len(cfg.LUName) > 32 || printable([]byte(cfg.LUName)) != cfg.LUName || strings.Contains(cfg.LUName, "@") {
 		return fail(errors.New("kalium3270: invalid LU name"))
 	}
+	if (cfg.Rows != 0 || cfg.Cols != 0) && !validSize(cfg.Rows, cfg.Cols) {
+		return fail(errors.New("kalium3270: invalid oversized screen dimensions"))
+	}
 	if conn == nil {
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "tcp", cfg.Address)
@@ -97,28 +117,40 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		}
 		conn = c
 	}
-	if cfg.TLS != nil {
-		tc := cfg.TLS.Clone()
+	var tc *tls.Config
+	if cfg.TLS != nil || cfg.StartTLS {
+		tc = &tls.Config{}
+		if cfg.TLS != nil {
+			tc = cfg.TLS.Clone()
+		}
 		if tc.ServerName == "" {
 			if host, _, err := net.SplitHostPort(cfg.Address); err == nil {
 				tc.ServerName = host
 			}
 		}
-		t := tls.Client(conn, tc)
-		if err := t.HandshakeContext(ctx); err != nil {
-			return fail(err)
+		if !cfg.StartTLS {
+			t := tls.Client(conn, tc)
+			if err := t.HandshakeContext(ctx); err != nil {
+				return fail(err)
+			}
+			conn = t
 		}
-		conn = t
 	}
 	s := &Session{
 		conn:        conn,
 		br:          bufio.NewReader(conn),
 		model:       cfg.Model,
+		typeahead:   cfg.Typeahead,
 		requestedLU: cfg.LUName,
-		screen:      newScreen(cfg.Model, cfg.CodePage),
-		updates:     make(chan struct{}, 1),
-		ready:       make(chan struct{}),
-		done:        make(chan struct{}),
+		tlsConfig:   tc, tlsContext: ctx, startTLS: cfg.StartTLS, secure: tc != nil && !cfg.StartTLS,
+		screen:  newScreen(cfg.Model, cfg.CodePage),
+		updates: make(chan struct{}, 1),
+		ready:   make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+	if cfg.Rows != 0 {
+		s.screen.maxRows, s.screen.maxCols = cfg.Rows, cfg.Cols
+		s.screen.altRows, s.screen.altCols = cfg.Rows, cfg.Cols
 	}
 	go s.run()
 	select {
@@ -139,6 +171,7 @@ func (s *Session) run() {
 		err = ErrClosed
 	}
 	s.closed, s.err = true, err
+	s.keys, s.keyBytes = nil, 0
 	s.mu.Unlock()
 	s.conn.Close()
 	close(s.done)
@@ -169,13 +202,14 @@ func (s *Session) Err() error {
 // Close disconnects.
 func (s *Session) Close() error {
 	s.mu.Lock()
-	closed := s.closed
+	closed, conn := s.closed, s.conn
 	s.closed = true
+	s.keys, s.keyBytes = nil, 0
 	s.mu.Unlock()
 	if closed {
 		return nil
 	}
-	return s.conn.Close()
+	return conn.Close()
 }
 
 // Snapshot returns a copy of the screen.
@@ -185,9 +219,11 @@ func (s *Session) Snapshot() Screen {
 	return s.screen.snapshot()
 }
 
-// MaxSize returns the model's alternate screen size, the largest Snapshot can be.
+// MaxSize returns the configured maximum screen size, the largest Snapshot can be.
 func (s *Session) MaxSize() (rows, cols int) {
-	return modelSizes[s.model][0], modelSizes[s.model][1]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.screen.maxRows, s.screen.maxCols
 }
 
 // Model returns the 3270 model number.
@@ -209,28 +245,33 @@ func (s *Session) TN3270E() bool {
 
 // do runs a local keyboard action.
 func (s *Session) do(f func(*screen) error) error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return ErrClosed
-	}
-	err := f(s.screen)
-	s.mu.Unlock()
-	s.changed()
-	return err
+	return s.key(func(sc *screen) ([]byte, error) { return nil, f(sc) }, 1)
 }
 
 // Type enters text at the cursor. It stops at the first character that cannot
 // be entered; protected and numeric violations also lock the keyboard.
 func (s *Session) Type(text string) error {
-	return s.do(func(sc *screen) error { return sc.typeText(text) })
+	if ok, err := s.sendNVT(text); ok {
+		return err
+	}
+	return s.key(func(sc *screen) ([]byte, error) { return nil, sc.typeText(text) }, len(text)+1)
 }
 
 // Backspace removes the character before the cursor within the field.
-func (s *Session) Backspace() error { return s.do((*screen).backspace) }
+func (s *Session) Backspace() error {
+	if ok, err := s.sendNVT("\b"); ok {
+		return err
+	}
+	return s.do((*screen).backspace)
+}
 
 // Delete removes the character under the cursor, shifting the field left.
-func (s *Session) Delete() error { return s.do((*screen).delete) }
+func (s *Session) Delete() error {
+	if ok, err := s.sendNVT("\x1b[3~"); ok {
+		return err
+	}
+	return s.do((*screen).delete)
+}
 
 // EraseEOF erases from the cursor to the end of the field.
 func (s *Session) EraseEOF() error { return s.do((*screen).eraseEOF) }
@@ -243,25 +284,60 @@ func (s *Session) cursor(f func(*screen)) error {
 }
 
 // Tab moves to the next input field.
-func (s *Session) Tab() error { return s.cursor((*screen).tab) }
+func (s *Session) Tab() error {
+	if ok, err := s.sendNVT("\t"); ok {
+		return err
+	}
+	return s.cursor((*screen).tab)
+}
 
 // BackTab moves to the start of this or the previous input field.
-func (s *Session) BackTab() error { return s.cursor((*screen).backTab) }
+func (s *Session) BackTab() error {
+	if ok, err := s.sendNVT("\x1b[Z"); ok {
+		return err
+	}
+	return s.cursor((*screen).backTab)
+}
 
 // Home moves to the first input field.
-func (s *Session) Home() error { return s.cursor((*screen).home) }
+func (s *Session) Home() error {
+	if ok, err := s.sendNVT("\x1b[H"); ok {
+		return err
+	}
+	return s.cursor((*screen).home)
+}
 
 // Up moves the cursor up, wrapping.
-func (s *Session) Up() error { return s.cursor(func(sc *screen) { sc.move(-sc.cols) }) }
+func (s *Session) Up() error {
+	if ok, err := s.sendNVT("\x1b[A"); ok {
+		return err
+	}
+	return s.cursor(func(sc *screen) { sc.move(-sc.cols) })
+}
 
 // Down moves the cursor down, wrapping.
-func (s *Session) Down() error { return s.cursor(func(sc *screen) { sc.move(sc.cols) }) }
+func (s *Session) Down() error {
+	if ok, err := s.sendNVT("\x1b[B"); ok {
+		return err
+	}
+	return s.cursor(func(sc *screen) { sc.move(sc.cols) })
+}
 
 // Left moves the cursor left, wrapping.
-func (s *Session) Left() error { return s.cursor(func(sc *screen) { sc.move(-1) }) }
+func (s *Session) Left() error {
+	if ok, err := s.sendNVT("\x1b[D"); ok {
+		return err
+	}
+	return s.cursor(func(sc *screen) { sc.move(-1) })
+}
 
 // Right moves the cursor right, wrapping.
-func (s *Session) Right() error { return s.cursor(func(sc *screen) { sc.move(1) }) }
+func (s *Session) Right() error {
+	if ok, err := s.sendNVT("\x1b[C"); ok {
+		return err
+	}
+	return s.cursor(func(sc *screen) { sc.move(1) })
+}
 
 // SetCursor moves to a zero-based row and column.
 func (s *Session) SetCursor(row, col int) error {
@@ -270,33 +346,45 @@ func (s *Session) SetCursor(row, col int) error {
 
 // Reset unlocks the keyboard and leaves insert mode.
 func (s *Session) Reset() error {
-	return s.cursor(func(sc *screen) { sc.lock, sc.insert = Unlocked, false })
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	s.keys, s.keyBytes = nil, 0
+	s.screen.lock, s.screen.insert = Unlocked, false
+	s.mu.Unlock()
+	s.changed()
+	return nil
 }
 
 // Insert toggles insert mode.
 func (s *Session) Insert() error { return s.cursor(func(sc *screen) { sc.insert = !sc.insert }) }
 
 // Newline moves to the first input position of a following line.
-func (s *Session) Newline() error { return s.cursor((*screen).newline) }
-
-func (s *Session) attention(aid byte) error {
-	var out []byte
-	var dataType byte = dt3270
-	err := s.do(func(sc *screen) (err error) {
-		if sc.sscp {
-			dataType = dtSSCP
-		}
-		out, err = sc.attention(aid)
-		return err
-	})
-	if err != nil || out == nil {
+func (s *Session) Newline() error {
+	if ok, err := s.sendNVT("\r\n"); ok {
 		return err
 	}
-	return s.sendData(dataType, out)
+	return s.cursor((*screen).newline)
+}
+
+func (s *Session) attention(aid byte) error {
+	return s.key(func(sc *screen) ([]byte, error) {
+		if sc.nvt {
+			return nil, ErrNotSupported
+		}
+		return sc.attention(aid)
+	}, 1)
 }
 
 // Enter sends the Enter key.
-func (s *Session) Enter() error { return s.attention(aidEnter) }
+func (s *Session) Enter() error {
+	if ok, err := s.sendNVT("\r\n"); ok {
+		return err
+	}
+	return s.attention(aidEnter)
+}
 
 // Clear erases the screen and tells the host.
 func (s *Session) Clear() error { return s.attention(aidClear) }
@@ -344,4 +432,29 @@ func (s *Session) SysReq() error {
 		return ErrNotSupported
 	}
 	return s.raw(tnIAC, tnAO)
+}
+
+// Dup inserts a duplicate marker and moves to the next input field.
+func (s *Session) Dup() error { return s.do(func(sc *screen) error { return sc.special(0x1c, true) }) }
+
+// FieldMark inserts a field-mark character and advances the cursor.
+func (s *Session) FieldMark() error {
+	return s.do(func(sc *screen) error { return sc.special(0x1e, false) })
+}
+
+// CursorSelect selects the light-pen field at the cursor.
+func (s *Session) CursorSelect() error { return s.key((*screen).cursorSelect, 1) }
+
+// NextWord moves to the next word in an input field, wrapping.
+func (s *Session) NextWord() error { return s.cursor(func(sc *screen) { sc.word(1) }) }
+
+// PreviousWord moves to the start of the preceding word, wrapping.
+func (s *Session) PreviousWord() error { return s.cursor(func(sc *screen) { sc.word(-1) }) }
+
+// DeleteWord deletes blanks and the word before the cursor within the field.
+func (s *Session) DeleteWord() error {
+	if ok, err := s.sendNVT("\x17"); ok {
+		return err
+	}
+	return s.do((*screen).deleteWord)
 }

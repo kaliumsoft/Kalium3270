@@ -3,6 +3,7 @@ package kalium3270
 import (
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 // Errors returned by keyboard actions.
@@ -36,7 +37,13 @@ func (s *screen) setMDT(p int) {
 }
 
 func (s *screen) typeText(text string) error {
-	for _, r := range text {
+	for len(text) > 0 {
+		r, n := utf8.DecodeRuneInString(text)
+		underlined := r >= 'A' && r <= 'Z' && strings.HasPrefix(text[n:], "\u0332")
+		if underlined {
+			n += len("\u0332")
+		}
+		text = text[n:]
 		if err := s.editable(); err != nil {
 			return err
 		}
@@ -44,23 +51,15 @@ func (s *screen) typeText(text string) error {
 			s.lock = LockNumeric
 			return ErrNumeric
 		}
-		b, ok := s.cp.EncodeRune(r)
-		if !ok || b < 0x40 {
+		c, ok := s.encode(r)
+		if underlined {
+			c, ok = cell{ch: aplLetter(r), ge: true}, true
+		}
+		if !ok {
 			return ErrUnmappable
 		}
-		if s.insert && !s.makeRoom() {
-			s.lock = LockOverflow
-			return ErrOverflow
-		}
-		s.buf[s.cursor] = cell{ch: b}
-		s.setMDT(s.cursor)
-		s.cursor = s.inc(s.cursor)
-		if c := s.buf[s.cursor]; c.isFA {
-			if c.fa&(faProtected|faNumeric) == faProtected|faNumeric { // auto-skip
-				s.cursor = s.firstInput(s.cursor)
-			} else {
-				s.cursor = s.inc(s.cursor)
-			}
+		if err := s.putCharacter(c, true); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -213,4 +212,160 @@ func (s *screen) attention(aid byte) ([]byte, error) {
 	}
 	s.aid, s.lock = aid, LockSystem
 	return s.readModified(false), nil
+}
+
+func (s *screen) putCharacter(c cell, advance bool) error {
+	if s.insert && !s.makeRoom() {
+		s.lock = LockOverflow
+		return ErrOverflow
+	}
+	if f := s.field(s.cursor); f >= 0 && s.buf[f].cs == 0xf1 && !c.ge {
+		c.cs = 0xf0
+	}
+	s.buf[s.cursor] = c
+	s.setMDT(s.cursor)
+	if !advance {
+		return nil
+	}
+	s.cursor = s.inc(s.cursor)
+	if c := s.buf[s.cursor]; c.isFA {
+		if c.fa&(faProtected|faNumeric) == faProtected|faNumeric { // auto-skip
+			s.cursor = s.firstInput(s.cursor)
+		} else {
+			s.cursor = s.inc(s.cursor)
+		}
+	}
+	return nil
+}
+
+func (s *screen) special(ch byte, dup bool) error {
+	if s.nvt {
+		return ErrNotSupported
+	}
+	if err := s.editable(); err != nil {
+		return err
+	}
+	if f := s.field(s.cursor); f >= 0 && s.buf[f].fa&faNumeric != 0 {
+		s.lock = LockNumeric
+		return ErrNumeric
+	}
+	if err := s.putCharacter(cell{ch: ch}, !dup); err != nil {
+		return err
+	}
+	if dup {
+		s.tab()
+	}
+	return nil
+}
+
+func (s *screen) cursorSelect() ([]byte, error) {
+	if s.lock != Unlocked {
+		return nil, ErrLocked
+	}
+	if s.nvt || s.sscp {
+		return nil, ErrNotSupported
+	}
+	f := s.field(s.cursor)
+	if f < 0 || s.buf[f].fa&faDisplay != 0x04 && s.buf[f].fa&faDisplay != 0x08 {
+		return nil, ErrNotSupported
+	}
+	p := s.inc(f)
+	if s.buf[p].isFA {
+		return nil, ErrNotSupported
+	}
+	// Designators are fixed EBCDIC control conventions, independent of code page.
+	switch s.buf[p].ch {
+	case 0x6e: // > deselects
+		s.buf[p].ch = 0x6f
+		s.buf[f].fa &^= faMDT
+	case 0x6f: // ? selects
+		s.buf[p].ch = 0x6e
+		s.buf[f].fa |= faMDT
+	case 0, 0x40:
+		s.buf[f].fa |= faMDT
+		return s.attention(aidSelect)
+	case 0x50: // & sends Enter
+		s.buf[f].fa |= faMDT
+		return s.attention(aidEnter)
+	default:
+		return nil, ErrNotSupported
+	}
+	return nil, nil
+}
+
+func (s *screen) word(direction int) {
+	if s.nvt {
+		return
+	}
+	sn := s.snapshot()
+	word := func(p int) bool {
+		c := sn.Cells[p]
+		return !c.FieldStart && !c.Protected && s.buf[p].ch != 0 && s.buf[p].ch != 0x40
+	}
+	p := s.cursor
+	step := func() { p = (p + direction + len(s.buf)) % len(s.buf) }
+	if direction > 0 {
+		for range s.buf {
+			if !word(p) {
+				break
+			}
+			step()
+		}
+	} else {
+		step()
+	}
+	for range s.buf {
+		if word(p) {
+			if direction < 0 {
+				for range len(s.buf) - 1 {
+					prev := s.dec(p)
+					if !word(prev) {
+						break
+					}
+					p = prev
+				}
+			}
+			s.cursor = p
+			return
+		}
+		step()
+	}
+}
+
+func (s *screen) deleteWord() error {
+	if err := s.editable(); err != nil {
+		return err
+	}
+	p := s.cursor
+	blank := func(p int) bool { return s.buf[p].ch == 0 || s.buf[p].ch == 0x40 }
+	start := p
+	for range s.buf {
+		prev := s.dec(p)
+		if s.buf[prev].isFA || p == 0 && s.field(p) < 0 || !blank(prev) {
+			break
+		}
+		p = prev
+	}
+	for range s.buf {
+		prev := s.dec(p)
+		if s.buf[prev].isFA || p == 0 && s.field(p) < 0 || blank(prev) {
+			break
+		}
+		p = prev
+	}
+	if p == start {
+		return nil
+	}
+	s.cursor = p
+	ps := s.fieldEnd()
+	n := (start - p + len(s.buf)) % len(s.buf)
+	for i, addr := range ps {
+		if i+n < len(ps) {
+			s.buf[addr] = s.buf[ps[i+n]]
+		} else {
+			s.buf[addr] = cell{}
+		}
+	}
+	s.setMDT(p)
+	return nil
 }

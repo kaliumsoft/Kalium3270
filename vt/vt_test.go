@@ -19,6 +19,7 @@ type recorder struct {
 	mu    sync.Mutex
 	log   []string
 	fail  string // Type of this text returns an error
+	nvt   bool
 	ended chan struct{}
 }
 
@@ -36,7 +37,7 @@ func (r *recorder) calls() string {
 }
 
 func (r *recorder) Snapshot() kalium3270.Screen {
-	return kalium3270.Screen{Rows: 24, Cols: 80, Cells: make([]kalium3270.Cell, 1920)}
+	return kalium3270.Screen{Rows: 24, Cols: 80, NVT: r.nvt, Cells: make([]kalium3270.Cell, 1920)}
 }
 func (r *recorder) Updates() <-chan struct{} { return nil }
 func (r *recorder) Done() <-chan struct{}    { return r.ended }
@@ -73,9 +74,19 @@ func (r *recorder) PA(n int) error           { return r.add("PA%d", n) }
 func (r *recorder) Attn() error              { return r.add("Attn") }
 func (r *recorder) SysReq() error            { return r.add("SysReq") }
 
+func (r *recorder) Dup() error          { return r.add("Dup") }
+func (r *recorder) FieldMark() error    { return r.add("FieldMark") }
+func (r *recorder) CursorSelect() error { return r.add("CursorSelect") }
+func (r *recorder) NextWord() error     { return r.add("NextWord") }
+func (r *recorder) PreviousWord() error { return r.add("PreviousWord") }
+func (r *recorder) DeleteWord() error   { return r.add("DeleteWord") }
+
 func TestKeys(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"aé€", "T(a) T(é) T(€)"},
+		{"\x1bd\x1bf\x1bl\x1bb\x1bw\x1bx\x17", "Dup FieldMark CursorSelect PreviousWord NextWord DeleteWord DeleteWord"},
+		{"\x1b[1;5C\x1b[1;5D", "NextWord PreviousWord"},
+		{"\x1bo'e\x01o\"u\x1bo<<", "T(é) T(ü) T(«)"},
 		{"\r\n\x1b[27;5;13~\x1b[13;5u", "Enter Newline Newline Newline"},
 		{"\t\x1b[Z\x7f\x08", "Tab BackTab Backspace Backspace"},
 		{"\x1b[A\x1b[B\x1b[C\x1b[D\x1bOA", "Up Down Right Left Up"},
@@ -128,6 +139,41 @@ func TestPasteStops(t *testing.T) {
 	term.Write([]byte("\x1b[200~" + strings.Repeat("x", 5000) + "\x1b[201~"))
 	if len(r.log) != 1920 {
 		t.Error("paste not capped:", len(r.log))
+	}
+}
+
+func TestNVTPasteDoesNotSubmit(t *testing.T) {
+	r := &recorder{ended: make(chan struct{}), nvt: true}
+	term := newTerminal(r, 24, 80)
+	term.Write([]byte("\x1b[200~first\r\nsecond\x1b[201~"))
+	if got := r.calls(); got != "T(f) T(i) T(r) T(s) T(t)" {
+		t.Fatal(got)
+	}
+}
+
+func TestCompose(t *testing.T) {
+	r := &recorder{ended: make(chan struct{}), fail: "é"}
+	term := newTerminal(r, 24, 80)
+	term.Compose()
+	if status := term.status(r.Snapshot(), false); !strings.Contains(status, "COMPOSE") {
+		t.Fatal(status)
+	}
+	term.Write([]byte("'e"))
+	if status := term.status(r.Snapshot(), false); !strings.Contains(status, "X CHARACTER") {
+		t.Fatal(status)
+	}
+	term.Compose()
+	term.Write([]byte("zz"))
+	if got := r.calls(); got != "T(é)" {
+		t.Fatal("invalid pair typed", got)
+	}
+	term.Compose()
+	term.Write([]byte("'\x1b\rx"))
+	if got := r.calls(); got != "T(é) Reset Enter T(x)" {
+		t.Fatal("cancel", got)
+	}
+	if status := term.status(r.Snapshot(), false); strings.Contains(status, "COMPOSE") || strings.Contains(status, "X CHARACTER") {
+		t.Fatal(status)
 	}
 }
 

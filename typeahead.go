@@ -1,0 +1,74 @@
+package kalium3270
+
+type queuedKey struct {
+	apply func(*screen) ([]byte, error)
+	bytes int
+}
+
+func (s *Session) key(apply func(*screen) ([]byte, error), size int) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	defer s.changed()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	if s.typeahead && !s.screen.nvt && (s.screen.lock == LockSystem || len(s.keys) != 0) {
+		if size > (64<<10)-s.keyBytes || len(s.keys) >= 1024 {
+			s.keys, s.keyBytes = nil, 0
+			s.screen.lock = LockOverflow
+			s.mu.Unlock()
+			return ErrOverflow
+		}
+		s.keys = append(s.keys, queuedKey{apply, size})
+		s.keyBytes += size
+		s.mu.Unlock()
+		return nil
+	}
+	dataType := byte(dt3270)
+	if s.screen.sscp {
+		dataType = dtSSCP
+	}
+	out, err := apply(s.screen)
+	s.mu.Unlock()
+	if err != nil || out == nil {
+		return err
+	}
+	return s.sendLocked([]byte{dataType, 0, 0}, out)
+}
+
+// drainKeys runs under wmu, after all replies to the host record have been sent.
+func (s *Session) drainKeys() error {
+	for {
+		s.mu.Lock()
+		if s.closed || s.screen.lock != Unlocked || len(s.keys) == 0 {
+			s.mu.Unlock()
+			return nil
+		}
+		k := s.keys[0]
+		s.keys[0] = queuedKey{}
+		s.keys = s.keys[1:]
+		s.keyBytes -= k.bytes
+		dataType := byte(dt3270)
+		if s.screen.sscp {
+			dataType = dtSSCP
+		}
+		out, err := k.apply(s.screen)
+		if err != nil {
+			if s.screen.lock == Unlocked {
+				s.screen.lock = LockInput
+			}
+			s.keys, s.keyBytes = nil, 0
+		}
+		s.mu.Unlock()
+		if err != nil {
+			return nil
+		} // Operator errors remain visible in the screen lock.
+		if out != nil {
+			if err := s.sendLocked([]byte{dataType, 0, 0}, out); err != nil {
+				return err
+			}
+		}
+	}
+}

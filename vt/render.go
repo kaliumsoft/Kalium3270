@@ -54,6 +54,9 @@ func style(c kalium3270.Cell) string {
 	case kalium3270.HighlightUnderline:
 		s += ";4"
 	}
+	if c.Underline && c.Highlight != kalium3270.HighlightUnderline {
+		s += ";4"
+	}
 	return s + "m"
 }
 
@@ -62,6 +65,7 @@ var lockText = map[kalium3270.Lock]string{
 	kalium3270.LockProtected: "X PROTECTED",
 	kalium3270.LockNumeric:   "X NUMERIC",
 	kalium3270.LockOverflow:  "X OVERFLOW",
+	kalium3270.LockInput:     "X INPUT",
 }
 
 func (t *Terminal) status(sc kalium3270.Screen, prefix bool) string {
@@ -72,7 +76,20 @@ func (t *Terminal) status(sc kalium3270.Screen, prefix bool) string {
 	if prefix {
 		pre = "^A"
 	}
-	return fmt.Sprintf("3270-%d %-8s %-11s %-6s %-2s %02d/%03d", t.s.Model(), t.s.LUName(), lockText[sc.Lock], ins, pre,
+	t.mu.Lock()
+	composing, composeError := t.composing, t.composeError
+	t.mu.Unlock()
+	if composing {
+		pre = "COMPOSE"
+	}
+	if composeError {
+		pre = "X CHARACTER"
+	}
+	mode := fmt.Sprintf("3270-%d", t.s.Model())
+	if sc.NVT {
+		mode = "NVT"
+	}
+	return fmt.Sprintf("%s %-8s %-11s %-6s %-2s %02d/%03d", mode, t.s.LUName(), lockText[sc.Lock], ins, pre,
 		sc.Cursor/sc.Cols+1, sc.Cursor%sc.Cols+1)
 }
 
