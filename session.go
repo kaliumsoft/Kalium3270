@@ -52,6 +52,8 @@ type Config struct {
 	// CodePage is the host EBCDIC code page, such as charmap.CodePage1047.
 	// The default is charmap.CodePage037.
 	CodePage *charmap.Charmap
+	// CCSID selects a mixed EBCDIC display code page (930, 933, 935, 937 or 939).
+	CCSID int
 }
 
 // ErrClosed is returned after the session has ended.
@@ -115,6 +117,9 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	if cfg.Model == 0 {
 		cfg.Model = 2
+	}
+	if cfg.CCSID != 0 && (pages[cfg.CCSID] == nil || cfg.CodePage != nil || cfg.Printer != nil) {
+		return fail(fmt.Errorf("kalium3270: invalid display CCSID %d or conflicting CodePage/Printer", cfg.CCSID))
 	}
 	if cfg.CodePage == nil {
 		cfg.CodePage = charmap.CodePage037
@@ -207,6 +212,7 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Printer != nil {
 		s.printer = newPrinter(*cfg.Printer, cfg.CodePage)
 	}
+	s.screen.page = pages[cfg.CCSID]
 	s.screen.nullSpace = cfg.NullSpace
 	go s.run()
 	select {
@@ -318,7 +324,7 @@ func (s *Session) TN3270E() bool {
 
 // do runs a local keyboard action.
 func (s *Session) do(f func(*screen) error) error {
-	return s.key(func(sc *screen) ([]byte, error) { return nil, f(sc) }, 1)
+	return s.key(func(sc *screen) ([]byte, error) { return nil, sc.editMixed(func() error { return f(sc) }) }, 1)
 }
 
 // Type enters text at the cursor. It stops at the first character that cannot
@@ -327,7 +333,7 @@ func (s *Session) Type(text string) error {
 	if ok, err := s.sendNVT(text); ok {
 		return err
 	}
-	return s.key(func(sc *screen) ([]byte, error) { return nil, sc.typeText(text) }, len(text)+1)
+	return s.key(func(sc *screen) ([]byte, error) { return nil, sc.editMixed(func() error { return sc.typeText(text) }) }, len(text)+1)
 }
 
 // Backspace removes the character before the cursor within the field.

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -50,7 +51,7 @@ func run() (err error) {
 	allowPut := flag.Bool("allow-put", false, "allow PUT to replace existing host data")
 	printFile := flag.String("printer", "", "receive 3287 jobs into a new local file")
 	associate := flag.Bool("associate", false, "associate printer with the terminal named by -lu")
-	codepage := flag.String("codepage", "037", "host code page: 037, 1047 or 1140")
+	codepage := flag.String("codepage", "037", "host code page: 037, 1047, 1140, 930, 933, 935, 937 or 939")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "usage: k3270 [flags] host:port   (Ctrl+] quits)")
 		flag.PrintDefaults()
@@ -83,7 +84,12 @@ func run() (err error) {
 		"037": charmap.CodePage037, "1047": charmap.CodePage1047, "1140": charmap.CodePage1140,
 	}[*codepage]
 	if cfg.CodePage == nil {
-		return fmt.Errorf("unknown code page %q", *codepage)
+		switch *codepage {
+		case "930", "933", "935", "937", "939":
+			cfg.CCSID, _ = strconv.Atoi(*codepage)
+		default:
+			return fmt.Errorf("unknown code page %q", *codepage)
+		}
 	}
 	if *useTLS {
 		cfg.TLS = &tls.Config{}

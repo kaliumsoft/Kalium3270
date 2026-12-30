@@ -21,7 +21,7 @@ func (s *screen) fillNullSpaces(ps []int) {
 		}
 	}
 	for _, p := range ps[:last+1] {
-		if s.buf[p].ch == 0 {
+		if s.buf[p].ch == 0 && s.buf[p].pair == SingleByte {
 			s.buf[p].ch = 0x40
 		}
 	}

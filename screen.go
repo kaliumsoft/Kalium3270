@@ -43,6 +43,7 @@ const (
 
 // Cell is one screen position.
 type Cell struct {
+	DBCS       DBCSState
 	Rune       rune // never a control character; ' ' for nulls, attributes and hidden text
 	Color      Color
 	Background Color
@@ -111,6 +112,7 @@ const (
 
 // cell is a buffer position. On a field attribute, fg/bg/hl are the field's.
 type cell struct {
+	pair       DBCSState
 	ch         byte // EBCDIC
 	rune       rune // NVT display character
 	ge         bool // ch is from the graphic escape set (CP310)
@@ -122,6 +124,7 @@ type cell struct {
 }
 
 type screen struct {
+	page                     *mixedPage
 	cp                       *charmap.Charmap
 	buf                      []cell
 	rows, cols               int
@@ -246,6 +249,9 @@ func (s *screen) decode(c cell) rune {
 		return ' '
 	}
 	// The host is untrusted: control characters must never reach a renderer.
+	if s.page != nil {
+		return s.page.decode(uint16(c.ch))
+	}
 	if r := s.cp.DecodeByte(c.ch); !unicode.IsControl(r) {
 		return r
 	}
@@ -305,8 +311,15 @@ func (s *screen) snapshot() Screen {
 			if c.cs == 0 {
 				c.cs = fa.cs
 			}
-			o.Rune = s.decode(c)
-			o.Underline = (c.ge || c.cs == 0xf1) && aplUnderlined(c.ch)
+			o.DBCS = c.pair
+			switch c.pair {
+			case DBCSLead:
+				o.Rune = s.page.decode(uint16(c.ch)<<8 | uint16(s.buf[s.inc(i)].ch))
+			case DBCSTrail:
+			default:
+				o.Rune = s.decode(c)
+			}
+			o.Underline = c.pair == SingleByte && (c.ge || c.cs == 0xf1) && aplUnderlined(c.ch)
 		}
 	}
 	return out

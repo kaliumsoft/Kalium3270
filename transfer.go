@@ -117,7 +117,7 @@ func (s *Session) StartTransfer(ctx context.Context, cfg TransferConfig) (*Trans
 		s.mu.Unlock()
 		return nil, ErrTransferActive
 	}
-	if s.printer != nil || s.screen.nvt || s.screen.sscp {
+	if s.printer != nil || s.screen.nvt || s.screen.sscp || s.screen.page != nil && cfg.Text {
 		s.mu.Unlock()
 		return nil, ErrNotSupported
 	}

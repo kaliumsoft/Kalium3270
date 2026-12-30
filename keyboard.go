@@ -58,6 +58,12 @@ func (s *screen) typeText(text string) error {
 		if underlined {
 			c, ok = cell{ch: aplLetter(r), ge: true}, true
 		}
+		if !underlined && s.page != nil && s.page.encode[r] > 255 {
+			if err := s.putWide(s.page.encode[r]); err != nil {
+				return err
+			}
+			continue
+		}
 		if !ok {
 			return ErrUnmappable
 		}
@@ -135,10 +141,23 @@ func (s *screen) delete() error {
 		return err
 	}
 	ps := s.fieldEnd()
+	count := 1
+	if s.buf[s.cursor].pair == DBCSLead {
+		count = 2
+		if s.buf[s.dec(s.cursor)].ch == so && len(ps) >= 3 && s.buf[ps[2]].ch == si {
+			s.cursor = s.dec(s.cursor)
+			ps = s.fieldEnd()
+			count = 4
+		}
+	} else if s.buf[s.cursor].ch == so && s.page != nil {
+		for count < len(ps) && s.buf[ps[count-1]].ch != si {
+			count++
+		}
+	}
 	for i, p := range ps {
 		c := cell{}
-		if i+1 < len(ps) {
-			c = s.buf[ps[i+1]]
+		if i+count < len(ps) {
+			c = s.buf[ps[i+count]]
 		}
 		s.buf[p] = c
 	}
@@ -155,13 +174,31 @@ func (s *screen) backspace() error {
 	if s.buf[p].isFA || (s.cursor == 0 && s.field(0) < 0) {
 		return nil
 	}
+	if s.page != nil && s.buf[p].ch == si {
+		p = s.dec(p)
+	}
 	s.cursor = p
+	s.alignCursor()
 	return s.delete()
 }
 
 func (s *screen) eraseEOF() error {
 	if err := s.editable(); err != nil {
 		return err
+	}
+	if s.page != nil && (s.buf[s.cursor].pair == DBCSLead || s.buf[s.cursor].ch == si) {
+		p := s.cursor
+		for range s.buf {
+			p = s.dec(p)
+			if s.buf[p].isFA || s.buf[p].ch == si {
+				break
+			}
+			if s.buf[p].ch == so {
+				s.buf[s.cursor] = cell{ch: si}
+				s.cursor = s.inc(s.cursor)
+				break
+			}
+		}
 	}
 	for _, p := range s.fieldEnd() {
 		s.buf[p] = cell{}
@@ -196,6 +233,11 @@ func (s *screen) home() { s.cursor = s.firstInput(len(s.buf) - 1) }
 
 func (s *screen) move(delta int) {
 	s.cursor = (s.cursor + delta + len(s.buf)) % len(s.buf)
+	if delta == 1 && s.buf[s.cursor].pair == DBCSTrail {
+		s.cursor = s.inc(s.cursor)
+	} else {
+		s.alignCursor()
+	}
 }
 
 func (s *screen) setCursor(row, col int) error {
@@ -203,6 +245,7 @@ func (s *screen) setCursor(row, col int) error {
 		return ErrRange
 	}
 	s.cursor = row*s.cols + col
+	s.alignCursor()
 	return nil
 }
 
@@ -232,6 +275,18 @@ func (s *screen) attention(aid byte) ([]byte, error) {
 }
 
 func (s *screen) putCharacter(c cell, advance bool) error {
+	if s.page != nil {
+		if s.buf[s.cursor].ch == si {
+			s.cursor = s.inc(s.cursor)
+			if s.protected(s.cursor) {
+				s.cursor = s.dec(s.cursor)
+				return ErrOverflow
+			}
+		}
+		if s.buf[s.cursor].pair != SingleByte || s.buf[s.cursor].ch == so {
+			return ErrUnmappable
+		}
+	}
 	if s.insert && !s.makeRoom() {
 		s.lock = LockOverflow
 		return ErrOverflow
@@ -244,6 +299,10 @@ func (s *screen) putCharacter(c cell, advance bool) error {
 	if !advance {
 		return nil
 	}
+	s.advance()
+	return nil
+}
+func (s *screen) advance() {
 	s.cursor = s.inc(s.cursor)
 	if c := s.buf[s.cursor]; c.isFA {
 		if c.fa&(faProtected|faNumeric) == faProtected|faNumeric { // auto-skip
@@ -252,7 +311,6 @@ func (s *screen) putCharacter(c cell, advance bool) error {
 			s.cursor = s.inc(s.cursor)
 		}
 	}
-	return nil
 }
 
 func (s *screen) special(ch byte, dup bool) error {

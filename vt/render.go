@@ -128,6 +128,12 @@ func (t *Terminal) render() []byte {
 		last := ""
 		for col := range width {
 			c := sc.At(row, col)
+			if c.DBCS == kalium3270.DBCSTrail && col > 0 {
+				continue
+			}
+			if c.DBCS == kalium3270.DBCSLead && col+1 >= width {
+				c.Rune = ' '
+			}
 			if s := style(c); s != last {
 				out, last = append(out, s...), s
 			}
@@ -136,6 +142,9 @@ func (t *Terminal) render() []byte {
 				r = ' '
 			}
 			out = append(out, string(r)...)
+			if c.DBCS == kalium3270.DBCSLead && col+2 < width {
+				out = fmt.Appendf(out, "\x1b[%d;%dH", row+1, col+3)
+			}
 		}
 		eraseLine(width)
 	}

@@ -1,0 +1,52 @@
+package kalium3270
+
+import (
+	"bytes"
+	"golang.org/x/text/encoding/charmap"
+	"testing"
+)
+
+func TestMixedPages(t *testing.T) {
+	for _, tc := range []struct {
+		id   int
+		text string
+		a, b byte
+	}{
+		{930, "日", 0x45, 0x62}, {939, "日", 0x45, 0x62}, {933, "한", 0xd0, 0x65}, {935, "中", 0x5b, 0xcf}, {937, "中", 0x4c, 0x84},
+	} {
+		s := newScreen(2, charmap.CodePage037)
+		s.page = pages[tc.id]
+		data := []byte{cmdEW, 2, orderSF, 0, orderIC, so, tc.a, tc.b, si, 0xc1}
+		if _, err := s.apply(data); err != nil {
+			t.Fatal(tc.id, err)
+		}
+		sc := s.snapshot()
+		if sc.Cells[2].DBCS != DBCSLead || sc.Cells[3].DBCS != DBCSTrail || sc.DisplayText()[:6] != "  "+tc.text+" " {
+			t.Fatal(tc.id, sc.Cells[2])
+		}
+		if !bytes.Equal(s.readBuffer()[5:10], data[5:]) {
+			t.Fatal(tc.id, "readback")
+		}
+		s.cursor = 1
+		if err := s.typeText(tc.text + tc.text + "A"); err != nil {
+			t.Fatal(tc.id, err)
+		}
+		if !bytes.Equal(s.readModified(false)[6:], []byte{so, tc.a, tc.b, tc.a, tc.b, si, 0xc1}) {
+			t.Fatalf("%d: %x", tc.id, s.readModified(false))
+		}
+		s.cursor = 6
+		if err := s.backspace(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.pairs(); err != nil {
+			t.Fatal(err)
+		}
+		before := s.snapshot().Text()
+		if _, err := s.apply([]byte{cmdEW, 2, so, tc.a, si}); err == nil || s.snapshot().Text() != before {
+			t.Fatal("invalid shift sequence committed")
+		}
+		if _, err := s.apply([]byte{cmdEW, 2, orderSFE, 2, xaField, faDisplay, xaCharset, 0xf8, tc.a, tc.b, orderSF, 0}); err != nil || s.snapshot().Cells[1].Rune != ' ' {
+			t.Fatal("hidden", err)
+		}
+	}
+}

@@ -69,6 +69,15 @@ unverified identity. The CP310 graphic/APL set supports display, input through
 letters use `Cell.Underline`; enter them as a capital letter followed by Unicode
 combining low line (`Type("A\u0332")`).
 
+For mixed EBCDIC displays set `Config.CCSID` or pass `-codepage` with
+930/939 (Japanese), 933 (Korean), 935 (Simplified Chinese) or 937 (Traditional
+Chinese). Use one of `CCSID` and `CodePage`. Mixed sessions support binary
+transfers. Text transfer conversion and printers use single-byte sessions.
+`Cell.DBCS` marks lead and trail positions. `Screen.Text()` retains one rune
+per address. `DisplayText()` drops trail cells. Hidden fields stay blank.
+Regenerate the bundled tables with `python3 docs/gen_dbcs.py` using the pinned
+Unicode ICU release and checksums. See [Unicode license](docs/UNICODE-LICENSE.txt).
+
 Set `Typeahead: true` to queue keys while waiting for the host. The default
 still returns `ErrLocked`. Queues are capped at 64 KiB and 1,024 actions; overflow
 clears the queue and sets `LockOverflow`. `Reset`, disconnect, BIND, UNBIND and
@@ -175,7 +184,7 @@ stops at its first line break to avoid submitting a host command.
 ## Example client
 
 ```
-go run ./cmd/k3270 [-tls|-starttls] [-model 2] [-lu NAME] [-codepage 037|1047|1140] \
+go run ./cmd/k3270 [-tls|-starttls] [-model 2] [-lu NAME] [-codepage 037|1047|1140|930|933|935|937|939] \
   [-rows 60 -cols 132] [-typeahead] [-null-space] [-tn3270] host:port
 ```
 
@@ -253,7 +262,7 @@ the library version and bind their keypad controls to these actions.
 
 ## Not implemented
 
-- Graphics beyond CP310 character drawing, and DBCS
+- Graphics beyond CP310 character drawing
 - Field validation and outlining, explicit partitions and runtime host-screen resizing
 - BIND interpretation beyond screen dimensions
 - SysReq and SSCP-LU outside TN3270E; SSCP-LU handles only text and new lines

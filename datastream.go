@@ -83,6 +83,24 @@ func appendAddress(out []byte, p int) []byte {
 
 // apply executes one host record and returns the inbound data it asks for, if any.
 func (s *screen) apply(rec []byte) (reply []byte, err error) {
+	if s.page != nil && len(rec) > 0 {
+		save := *s
+		s.buf = append([]cell(nil), s.buf...)
+		reply, err = s.execute(rec)
+		if err == nil {
+			err = s.pairs()
+		}
+		if err != nil {
+			*s = save
+			return nil, err
+		}
+		s.alignCursor()
+		return reply, nil
+	}
+	return s.execute(rec)
+}
+
+func (s *screen) execute(rec []byte) (reply []byte, err error) {
 	if len(rec) == 0 {
 		return nil, nil
 	}
@@ -277,6 +295,23 @@ func (s *screen) orders(d []byte) error {
 			first := next(1)
 			if !ok || first == nil {
 				return errData
+			}
+			if s.page != nil && (sa.cs == 0xf8 || sa.cs == 0 && s.wideAt(addr)) && first[0] != so && first[0] != si {
+				second := next(1)
+				if second == nil || ((stop-addr+len(s.buf))%len(s.buf))%2 != 0 || stop == addr && len(s.buf)%2 != 0 {
+					return errData
+				}
+				for {
+					c := sa
+					c.ch = first[0]
+					put(c)
+					c.ch = second[0]
+					put(c)
+					if addr == stop {
+						break
+					}
+				}
+				break
 			}
 			c, ok := char(first[0])
 			if !ok {
@@ -535,6 +570,12 @@ func (s *screen) queryReply(want []byte) []byte {
 	replies[qrCharsets] = []byte{0x82, 0x00, 0x09, 0x0c, 0, 0, 0, 0, 7,
 		0, 0x10, 0, byte(id >> 24), byte(id >> 16), byte(id >> 8), byte(id),
 		1, 0, 0xf1, 0x03, 0xc3, 0x01, 0x36}
+	if s.page != nil {
+		codes = append(codes, 0x91)
+		replies[qrSummary] = codes
+		replies[qrCharsets] = s.charsetReply()
+		replies[0x91] = []byte{0, 3, 1, 0x80, 3, 2, 1}
+	}
 	out := []byte{aidSF}
 	add := func(code byte, body []byte) {
 		out = binary.BigEndian.AppendUint16(out, uint16(len(body)+4))

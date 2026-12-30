@@ -60,6 +60,9 @@ func aplLetter(r rune) byte {
 }
 
 func (s *screen) characterSetID() uint32 {
+	if s.page != nil {
+		return s.page.singleID
+	}
 	switch s.cp {
 	case charmap.CodePage037:
 		return 0x02b90025
@@ -72,7 +75,11 @@ func (s *screen) characterSetID() uint32 {
 }
 
 func (s *screen) encode(r rune) (cell, bool) {
-	if b, ok := s.cp.EncodeRune(r); ok && b >= 0x40 {
+	if s.page != nil {
+		if b, ok := s.page.encode[r]; ok && b <= 255 {
+			return cell{ch: byte(b)}, true
+		}
+	} else if b, ok := s.cp.EncodeRune(r); ok && b >= 0x40 {
 		return cell{ch: b}, true
 	}
 	for b, v := range geRunes {
