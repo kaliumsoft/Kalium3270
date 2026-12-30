@@ -59,8 +59,7 @@ that configured maximum; invalid dimensions are rejected without resizing.
 
 NVT text prompts are displayed before 3270 negotiation, and TN3270E NVT records
 are supported. `Screen.NVT` identifies text mode. Input uses UTF-8, with local
-echo unless the host negotiates echo. The NVT display handles basic ANSI cursor,
-erase and scrolling controls; it is not a full VT emulator.
+echo unless the host negotiates echo. The NVT display handles ANSI cursor movement, editing, scroll regions and basic colors.
 
 `CodePage` supports the existing single-byte maps. Character Sets replies
 identify CP037, CP1047 and CP1140; other supplied maps do not advertise an
@@ -256,8 +255,7 @@ Compose belongs to the terminal adapter: `Terminal.Compose()` or Alt+o starts
 it. Accent keys precede letters: `'e` gives é, `"u` gives ü, `~n` gives ñ.
 Other pairs include `<<`, `>>`, `ss`, `/o`, `/O`, `ae`, `AE`, `oc`, `or`, `!!`,
 `??`, `c/`, `L-` and `ox`. Esc cancels; invalid or unmappable compositions show
-`X CHARACTER` in the status line. This is a fixed map, not x3270's configurable
-Compose maps. Consuming applications such as KaliumTerm still need to update
+`X CHARACTER` in the status line. Use `vt.Options.Compose` to override or extend the defaults. Consuming applications such as KaliumTerm still need to update
 the library version and bind their keypad controls to these actions.
 
 ## Automation
@@ -290,8 +288,9 @@ Snapshots include `PendingKeys` and the last `ResponseTime`.
 screen sizes. `UnlockOnBind` allows input before the first keyboard restore.
 The default waits for the host. UNBIND clears negotiated information.
 
-Hosts can create, activate, destroy and scroll character partitions. The
-display supports 16 nonoverlapping viewports sharing 16,383 addresses.
+Hosts can create, activate, scroll and destroy character partitions. They can
+also resize viewports while preserving the presentation space. The display
+supports 16 nonoverlapping viewports sharing 16,383 addresses.
 `Snapshot()` shows the display with the active `Partition` and cursor.
 `PartitionSnapshot(id)` reads one full presentation space, including rows
 outside its window. Erase/Reset restores the implicit partition.
@@ -301,6 +300,7 @@ line and character editing. SSCP-LU accepts unformatted input and line controls.
 ## Editing fields
 
 `Cell.Validation` and `Cell.Outline` expose the extended field attributes.
+VT draws the horizontal edges. Both vertical edges are exposed in snapshots.
 Mandatory entry checks the modified bit on submission. Mandatory fill checks
 edited fields on exit. `Reset` clears `LockValidation`. Trigger fields send
 an AID on exit and wait for a host reply. `FieldEnd`, `DeleteField`,
@@ -308,17 +308,38 @@ an AID on exit and wait for a host reply. `FieldEnd`, `DeleteField`,
 are available to Go clients. `TestRequest` sends the 3270 test header.
 `SysReq` switches sessions through negotiated TN3270E SYSREQ.
 
-## Not implemented
+## VT configuration
+
+`Terminal.Configure(vt.Options{History: 16, Crosshair: true})` enables
+Page Up and Page Down through the last 16 distinct rendered screens. History
+defaults to zero. `Scroll(n)` moves back by n frames, `Live()` returns to
+the host, and `Capture()` copies the selected snapshot. `PrintText(w)`
+exports masked text. Configuring the terminal clears history.
+
+`Options.Keymap` maps Alt or Ctrl+A command runes to Go session callbacks.
+Callbacks should return promptly. `Compose` overrides two-rune combinations.
+`Uppercase` and `VisibleControls` affect display only. `Paste` applies
+the library's margin and protection options to bracketed paste.
+
+## Checking compatibility
+
+Use `go test -race -p 2 ./...` for the synthetic host suite. To check a live
+mixed session, open a disposable input field with the matching CCSID and
+type mixed Latin and local text. Check the display after pressing Enter and
+again after retrieving the saved field from the host. Compare readback with a
+known host-byte sample. Check that the host restores the keyboard after a
+trigger and that activating a second viewport routes subsequent input to it.
+
+## Implementation limits
 
 - Graphics beyond CP310 character drawing
-- Explicit partitions and runtime host-screen resizing
-- BIND interpretation beyond screen dimensions
-- SysReq and SSCP-LU outside TN3270E; SSCP-LU handles only text and new lines
+- Overlapping viewports, graphics partitions and addressable-point units
+- SSCP-LU switching outside negotiated TN3270E
 
-### Compatibility limits
+### Host compatibility
 
 This is not yet a complete replacement for x3270. Models 2–5, configured
-oversized screens, BIND screen dimensions, NVT fallback, STARTTLS and single-byte
+oversized screens, BIND screen dimensions, NVT fallback, STARTTLS and mixed EBCDIC
 Character Sets replies are supported with the limits described above.
 SysReq requires negotiated TN3270E SYSREQ support.
 File transfers require a working IND$FILE program on the host. Printer output

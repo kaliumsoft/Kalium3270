@@ -63,6 +63,9 @@ type Terminal struct {
 	composing       bool
 	composeError    bool
 	transferHandler func()
+	options         Options
+	history         []kalium3270.Screen
+	offset          int
 
 	rmu     sync.Mutex // guards the reader's state
 	pending []byte
