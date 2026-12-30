@@ -83,6 +83,13 @@ func (s *Session) read() error {
 			s.markReady()
 			return nil
 		}
+		if s.startTLS && !s.secure {
+			// Required STARTTLS is pending: discard host records until the
+			// upgrade completes, so no printer job or 3270 record is processed
+			// on an unencrypted connection.
+			rec = rec[:0]
+			return nil
+		}
 		if len(rec) >= maxRecord {
 			return errTooLong
 		}
@@ -327,6 +334,11 @@ func printable(b []byte) string {
 
 // record handles one EOR-terminated record from the host.
 func (s *Session) record(rec []byte) error {
+	if s.startTLS && !s.secure {
+		// Required STARTTLS is pending: reject the record so no printer job
+		// or 3270 record is processed before the connection is encrypted.
+		return nil
+	}
 	e := s.us[optTN3270E]
 	var dataType, rspFlag byte
 	var seq uint16
