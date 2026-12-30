@@ -41,24 +41,26 @@ func (s *screen) setMDT(p int) {
 }
 
 // Multi-character input can cross a validation boundary before the last rune.
-func (s *screen) enterText(text string) ([]byte, error) {
+// remain is the unapplied text when a trigger field fires mid-input.
+func (s *screen) enterText(text string) (out []byte, remain string, err error) {
 	if !s.validation {
-		return nil, s.editMixed(func() error { return s.typeText(text) })
+		err = s.editMixed(func() error { return s.typeText(text) })
+		return
 	}
 	for len(text) > 0 {
 		_, n := utf8.DecodeRuneInString(text)
 		if text[0] >= 'A' && text[0] <= 'Z' && strings.HasPrefix(text[n:], "\u0332") {
 			n += len("\u0332")
 		}
-		out, err := s.checkedKey(func(sc *screen) ([]byte, error) {
+		out, err = s.checkedKey(func(sc *screen) ([]byte, error) {
 			return nil, sc.editMixed(func() error { return sc.typeText(text[:n]) })
 		})
 		if out != nil || err != nil {
-			return out, err
+			return out, text[n:], err
 		}
 		text = text[n:]
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 func (s *screen) typeText(text string) error {
