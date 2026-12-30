@@ -2,6 +2,7 @@ package kalium3270
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -291,7 +292,7 @@ func (s *screen) attention(aid byte) ([]byte, error) {
 	if s.lock != Unlocked {
 		return nil, ErrLocked
 	}
-	if s.validation && (aid == aidEnter || aid >= 0xf1 || aid >= 0xc1 && aid <= 0xcc || aid >= 0x7a && aid <= 0x7c) {
+	if s.validation && (aid == aidEnter || slices.Contains(pfAIDs[:], aid)) {
 		if err := s.checkEntry(); err != nil {
 			return nil, err
 		}
