@@ -53,6 +53,95 @@ func TestNVTRegionsAndEditing(t *testing.T) {
 	}
 }
 
+// queueKey queues a key via the typeahead queue and reports whether it was
+// accepted into the queue.
+func queueKey(s *Session, ch byte) bool {
+	apply := func(sc *screen) ([]byte, error) {
+		if sc.cursor < len(sc.buf) {
+			sc.buf[sc.cursor].ch = ch
+		}
+		return nil, nil
+	}
+	return s.key(apply, 1) == nil
+}
+
+func TestTypeaheadDiscardedOnPartitionActivation(t *testing.T) {
+	s := &Session{
+		screen:    newScreen(2, charmap.CodePage037),
+		typeahead: true,
+		updates:   make(chan struct{}, 1),
+	}
+	if _, err := s.routeSF([]byte{0, 18, sfCreate, 1, 0, 0, 0, 4, 0, 80, 0, 0, 0, 0, 0, 1, 0, 80}); err != nil {
+		t.Fatal(err)
+	}
+	if s.screen.pid != 1 {
+		t.Fatalf("partition 1 not active: pid=%d", s.screen.pid)
+	}
+	s.screen.lock = LockSystem
+	if !queueKey(s, 'X') || len(s.keys) != 1 {
+		t.Fatalf("expected key queued on locked partition 1, got %d keys", len(s.keys))
+	}
+	if _, err := s.routeSF([]byte{0, 4, sfActivate, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.keys) != 0 || s.keyBytes != 0 {
+		t.Fatalf("queued input not discarded on partition activation: %d keys", len(s.keys))
+	}
+}
+
+func TestTypeaheadDiscardedOnPartitionSwitch(t *testing.T) {
+	s := &Session{
+		screen:    newScreen(2, charmap.CodePage037),
+		typeahead: true,
+		updates:   make(chan struct{}, 1),
+	}
+	for _, pid := range []byte{1, 2} {
+		if _, err := s.routeSF([]byte{0, 18, sfCreate, pid, 0, 0, 0, 4, 0, 80, 0, pid - 1, 0, 0, 0, 1, 0, 80}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.routeSF([]byte{0, 4, sfActivate, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if s.screen.pid != 1 {
+		t.Fatalf("partition 1 not active")
+	}
+	s.screen.lock = LockSystem
+	if !queueKey(s, 'X') || len(s.keys) != 1 {
+		t.Fatalf("expected key queued on locked partition 1, got %d keys", len(s.keys))
+	}
+	if _, err := s.routeSF([]byte{0, 4, sfActivate, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.keys) != 0 || s.keyBytes != 0 {
+		t.Fatalf("queued input not discarded on partition switch: %d keys", len(s.keys))
+	}
+}
+
+func TestTypeaheadDiscardedOnPartitionDestroy(t *testing.T) {
+	s := &Session{
+		screen:    newScreen(2, charmap.CodePage037),
+		typeahead: true,
+		updates:   make(chan struct{}, 1),
+	}
+	if _, err := s.routeSF([]byte{0, 18, sfCreate, 1, 0, 0, 0, 4, 0, 80, 0, 0, 0, 0, 0, 1, 0, 80}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.routeSF([]byte{0, 4, sfActivate, 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.screen.lock = LockSystem
+	if !queueKey(s, 'X') || len(s.keys) != 1 {
+		t.Fatalf("expected key queued on locked partition 1, got %d keys", len(s.keys))
+	}
+	if _, err := s.routeSF([]byte{0, 4, sfDestroy, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.keys) != 0 || s.keyBytes != 0 {
+		t.Fatalf("queued input not discarded on partition destruction: %d keys", len(s.keys))
+	}
+}
+
 func FuzzViewport(f *testing.F) {
 	f.Add([]byte{0, 4, sfCreate, 1}, []byte{0, 8, sfWindow, 1, 0, 0, 0, 0})
 	f.Add([]byte{0, 10, sfCreate, 0, 0, 0, 0, 1, 0, 1}, []byte{0, 7, sfOutbound3270, 0, cmdW, 2, orderIC})
