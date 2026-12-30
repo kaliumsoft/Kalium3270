@@ -365,7 +365,27 @@ func (s *Session) Type(text string) error {
 	if ok, err := s.sendNVT(text); ok {
 		return err
 	}
-	return s.key(func(sc *screen) ([]byte, error) { return sc.enterText(text) }, len(text)+1)
+	return s.key(func(sc *screen) ([]byte, error) {
+		out, remain, err := sc.enterText(text)
+		if remain != "" {
+			if s.typeahead {
+				// A trigger field locked the keyboard: queue the rest of the
+				// input so it is applied after the host replies and the cursor
+				// is restored to the resume point.
+				s.keys = append(s.keys, queuedKey{
+					apply: func(sc *screen) ([]byte, error) {
+						out, _, err := sc.enterText(remain)
+						return out, err
+					},
+					bytes: len(remain) + 1,
+				})
+				s.keyBytes += len(remain) + 1
+			} else {
+				return nil, errors.New("kalium3270: partial input after trigger field")
+			}
+		}
+		return out, err
+	}, len(text)+1)
 }
 
 // Backspace removes the character before the cursor within the field.
