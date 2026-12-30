@@ -23,7 +23,7 @@ func (s *screen) editable() error {
 	if s.lock != Unlocked {
 		return ErrLocked
 	}
-	if s.protected(s.cursor) {
+	if s.sscp && s.cursor < s.sscpStart || s.protected(s.cursor) {
 		s.lock = LockProtected
 		return ErrProtected
 	}
@@ -171,6 +171,9 @@ func (s *screen) backspace() error {
 	if err := s.editable(); err != nil {
 		return err
 	}
+	if s.sscp && s.cursor == s.sscpStart {
+		return nil
+	}
 	p := s.dec(s.cursor)
 	if s.buf[p].isFA || (s.cursor == 0 && s.field(0) < 0) {
 		return nil
@@ -211,6 +214,11 @@ func (s *screen) eraseEOF() error {
 func (s *screen) eraseInput() error {
 	if s.lock != Unlocked {
 		return ErrLocked
+	}
+	if s.sscp {
+		clear(s.buf[s.sscpStart:])
+		s.cursor = s.sscpStart
+		return nil
 	}
 	s.eraseAllUnprotected()
 	return nil

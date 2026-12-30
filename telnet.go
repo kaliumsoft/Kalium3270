@@ -76,6 +76,7 @@ func (s *Session) read() error {
 			if !s.screen.nvt {
 				s.keys, s.keyBytes = nil, 0
 			}
+			s.implicit()
 			s.screen.writeNVT([]byte{b})
 			s.mu.Unlock()
 			s.changed()
@@ -219,6 +220,7 @@ func (s *Session) setUs(opt byte, on bool) {
 		s.mu.Lock()
 		s.tn3270e = on
 		if !on {
+			s.bindInfo = BindInfo{}
 			s.responses, s.sysReq, s.functionsDone = false, false, false
 			s.luIndex = 0
 			if len(s.luNames) > 0 {
@@ -356,13 +358,14 @@ func (s *Session) record(rec []byte) error {
 			s.transfer = nil
 		}
 		s.keys, s.keyBytes = nil, 0
-		err = s.screen.bind(rec)
+		err = s.acceptBind(rec)
 	case dtNVT:
 		if s.transfer != nil {
 			s.transfer.finish(errors.New("kalium3270: transfer interrupted by NVT mode"))
 			s.transfer = nil
 		}
 		s.keys, s.keyBytes = nil, 0
+		s.implicit()
 		s.screen.writeNVT(rec)
 	case dtSSCP:
 		if !s.screen.sscp {
@@ -372,6 +375,7 @@ func (s *Session) record(rec []byte) error {
 			}
 			s.keys, s.keyBytes = nil, 0
 		}
+		s.implicit()
 		s.screen.writeSSCP(rec)
 	case dtUnbind:
 		if s.transfer != nil {
@@ -379,6 +383,8 @@ func (s *Session) record(rec []byte) error {
 			s.transfer = nil
 		}
 		s.keys, s.keyBytes = nil, 0
+		s.implicit()
+		s.bindInfo = BindInfo{}
 		s.screen.defaultRows, s.screen.defaultCols = 24, 80
 		s.screen.altRows, s.screen.altCols = s.screen.maxRows, s.screen.maxCols
 		s.screen.erase(false)

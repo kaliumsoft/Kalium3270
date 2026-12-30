@@ -31,6 +31,8 @@ type Config struct {
 	// Typeahead queues keys while waiting for the host, up to 64 KiB/1024 actions.
 	// Reset discards queued keys. The default returns ErrLocked instead.
 	Typeahead bool
+	// UnlockOnBind enables operator input immediately after a valid BIND.
+	UnlockOnBind bool
 	// NullSpace preserves leading/embedded nulls in edited fields as spaces and
 	// allows insertion into trailing spaces. Default: standard null suppression.
 	NullSpace bool
@@ -70,21 +72,24 @@ type Session struct {
 
 	wmu sync.Mutex // serializes writes to conn
 
-	mu         sync.Mutex // guards the following
-	screen     *screen
-	lu         string
-	tn3270e    bool
-	responses  bool
-	remoteEcho bool
-	sysReq     bool
-	seq        uint16
-	closed     bool
-	err        error
-	typeahead  bool
-	keys       []queuedKey
-	keyBytes   int
-	transfer   *Transfer
-	printer    *printerState
+	mu           sync.Mutex // guards the following
+	screen       *screen
+	parts        map[byte]*screen
+	bindInfo     BindInfo
+	unlockOnBind bool
+	lu           string
+	tn3270e      bool
+	responses    bool
+	remoteEcho   bool
+	sysReq       bool
+	seq          uint16
+	closed       bool
+	err          error
+	typeahead    bool
+	keys         []queuedKey
+	keyBytes     int
+	transfer     *Transfer
+	printer      *printerState
 
 	// Negotiation state, owned by the reader goroutine.
 	us, them       [256]bool
@@ -193,12 +198,13 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		}
 	}
 	s := &Session{
-		conn:        conn,
-		br:          bufio.NewReader(conn),
-		model:       cfg.Model,
-		typeahead:   cfg.Typeahead,
-		requestedLU: lus[0],
-		luNames:     lus, disableTN3270E: cfg.DisableTN3270E, terminalType: cfg.TerminalType,
+		conn:         conn,
+		br:           bufio.NewReader(conn),
+		model:        cfg.Model,
+		typeahead:    cfg.Typeahead,
+		unlockOnBind: cfg.UnlockOnBind,
+		requestedLU:  lus[0],
+		luNames:      lus, disableTN3270E: cfg.DisableTN3270E, terminalType: cfg.TerminalType,
 		tlsConfig: tc, tlsContext: ctx, startTLS: cfg.StartTLS, secure: tc != nil && !cfg.StartTLS,
 		screen:  newScreen(cfg.Model, cfg.CodePage),
 		updates: make(chan struct{}, 1),
@@ -291,7 +297,7 @@ func (s *Session) Close() error {
 func (s *Session) Snapshot() Screen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sc := s.screen.snapshot()
+	sc := s.visible()
 	if s.transfer != nil {
 		sc.Transfer, sc.TransferBytes = true, s.transfer.Bytes()
 	}

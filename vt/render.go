@@ -132,10 +132,11 @@ func (t *Terminal) render() []byte {
 		last := ""
 		for col := range width {
 			c := sc.At(row, col)
-			if c.DBCS == kalium3270.DBCSTrail && col > 0 {
+			if c.DBCS == kalium3270.DBCSTrail && col > 0 && sc.At(row, col-1).DBCS == kalium3270.DBCSLead {
 				continue
 			}
-			if c.DBCS == kalium3270.DBCSLead && col+1 >= width {
+			if c.DBCS == kalium3270.DBCSLead && (col+1 >= width || sc.At(row, col+1).DBCS != kalium3270.DBCSTrail) {
+				c.DBCS = kalium3270.SingleByte
 				c.Rune = ' '
 			}
 			if s := style(c); s != last {

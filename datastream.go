@@ -370,9 +370,18 @@ func (s *screen) writeSSCP(d []byte) {
 	}
 	for _, b := range d {
 		switch {
+		case b == 0x0d:
+			s.cursor -= s.cursor % s.cols
+		case b == 0x25:
+			s.nvtLinefeed()
+		case b == 0x0c:
+			clear(s.buf)
+			s.cursor = 0
+		case b == 0x05:
+			s.cursor = s.cursor/s.cols*s.cols + min((s.cursor%s.cols/8+1)*8, s.cols-1)
 		case b == 0x15: // new line
 			s.cursor = (s.cursor/s.cols + 1) % s.rows * s.cols
-		case b >= 0x40:
+		case b >= 0x40 || b == 0:
 			s.buf[s.cursor] = cell{ch: b}
 			s.cursor = s.inc(s.cursor)
 		}
@@ -569,7 +578,7 @@ func (s *screen) structuredFields(d []byte) (reply []byte, err error) {
 
 // queryReply builds the Query Reply; a nil want means everything.
 func (s *screen) queryReply(want []byte) []byte {
-	codes := []byte{qrSummary, qrUsable}
+	codes := []byte{qrSummary, qrUsable, 0x84}
 	if s.characterSetID() != 0 {
 		codes = append(codes, qrCharsets)
 	}
@@ -580,6 +589,7 @@ func (s *screen) queryReply(want []byte) []byte {
 	sh, sl := u16(s.maxRows * s.maxCols)
 	replies := map[byte][]byte{
 		qrSummary: codes,
+		0x84:      {maxPartitions - 1, 0x3f, 0xff, 0},
 		// 12/14-bit addressing; size in cells; cell dimensions of a 3279-2.
 		qrUsable: {0x01, 0x00, wh, wl, hh, hl, 0x01, 0x00, 0x0a, 0x02, 0xe5, 0x00, 0x02, 0x00, 0x6f, 0x09, 0x0c, sh, sl},
 		qrColor: {0x00, 0x08, 0x00, 0xf4, 0xf1, 0xf1, 0xf2, 0xf2, 0xf3, 0xf3,

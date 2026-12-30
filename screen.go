@@ -77,6 +77,8 @@ const (
 
 // Screen is a snapshot of the display.
 type Screen struct {
+	Partition byte // active partition identifier
+
 	Rows, Cols    int
 	Transfer      bool   // terminal input is reserved for an IND$FILE operation
 	TransferBytes int64  // local bytes processed by that operation
@@ -122,6 +124,7 @@ type cell struct {
 	rune                rune // NVT display character
 	ge                  bool // ch is from the graphic escape set (CP310)
 	cs                  byte // character-set attribute; zero inherits the field
+	bold                bool
 	edited              bool // field modified by local input, rather than a host-set MDT
 	isFA                bool
 	fa                  byte
@@ -129,6 +132,11 @@ type cell struct {
 }
 
 type screen struct {
+	explicit                                     bool
+	pid                                          byte
+	view                                         viewport
+	baseRows, baseCols, baseAltRows, baseAltCols int
+
 	validation               bool
 	resume                   int // deferred trigger cursor plus one
 	page                     *mixedPage
@@ -294,7 +302,7 @@ func pick(a, b byte) byte {
 }
 
 func (s *screen) snapshot() Screen {
-	out := Screen{Rows: s.rows, Cols: s.cols, NVT: s.nvt, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
+	out := Screen{Partition: s.pid, Rows: s.rows, Cols: s.cols, NVT: s.nvt, Cells: make([]Cell, len(s.buf)), Cursor: s.cursor, Lock: s.lock, Insert: s.insert, Alarms: s.alarms}
 	var fa cell
 	if f := s.field(len(s.buf) - 1); f >= 0 {
 		fa, out.Formatted = s.buf[f], true
@@ -305,6 +313,7 @@ func (s *screen) snapshot() Screen {
 		}
 		o := &out.Cells[i]
 		o.Rune = ' '
+		o.Intensified = c.bold
 		o.Color = colorOf(pick(c.fg, fa.fg))
 		o.Background = colorOf(pick(c.bg, fa.bg))
 		o.Highlight = highlightOf(pick(c.hl, fa.hl))

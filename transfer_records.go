@@ -62,7 +62,7 @@ func (s *Session) process3270(rec []byte) ([]byte, error) {
 				}
 			} else {
 				s.mu.Lock()
-				out, err = s.screen.structuredFields(field)
+				out, err = s.routeSF(field)
 				s.mu.Unlock()
 			}
 			if err != nil {
@@ -82,7 +82,12 @@ func (s *Session) process3270(rec []byte) ([]byte, error) {
 		return reply, nil
 	}
 	s.mu.Lock()
+	if len(rec) > 0 && (rec[0] == cmdEW || rec[0] == cmdEWA || rec[0] == cmdEWLocal || rec[0] == cmdEWALocal) {
+		s.implicit()
+	}
 	reply, err := s.screen.apply(rec)
+	s.screen.pan()
+	reply = s.screen.inbound(reply)
 	var raw []byte
 	if err == nil && t != nil && len(s.screen.buf) == 1920 && s.screen.buf[1919].isFA && s.screen.buf[1919].fa&(faProtected|faNumeric) == faProtected|faNumeric {
 		raw = make([]byte, 1920)

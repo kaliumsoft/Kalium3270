@@ -260,6 +260,20 @@ Other pairs include `<<`, `>>`, `ss`, `/o`, `/O`, `ae`, `AE`, `oc`, `or`, `!!`,
 Compose maps. Consuming applications such as KaliumTerm still need to update
 the library version and bind their keypad controls to these actions.
 
+## Host sessions
+
+`Session.BindInfo()` returns the primary LU, request unit limits and
+screen sizes. `UnlockOnBind` allows input before the first keyboard restore.
+The default waits for the host. UNBIND clears negotiated information.
+
+Hosts can create, activate, destroy and scroll character partitions. The
+display supports 16 nonoverlapping viewports sharing 16,383 addresses.
+`Snapshot()` shows the display with the active `Partition` and cursor.
+`PartitionSnapshot(id)` reads one full presentation space, including rows
+outside its window. Erase/Reset restores the implicit partition.
+NVT supports cursor movement, basic SGR colors, scrolling regions and
+line and character editing. SSCP-LU accepts unformatted input and line controls.
+
 ## Editing fields
 
 `Cell.Validation` and `Cell.Outline` expose the extended field attributes.
