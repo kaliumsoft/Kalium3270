@@ -2,7 +2,12 @@
 
 All notable changes to Kalium3270 are documented in this file.
 
-## [v0.4.1] — unreleased
+## [v0.4.2] — 2026-12-31
+
+- Moved mixed EBCDIC code pages, graphic escape mappings and file transfer
+  translation tables into `internal/codepage`. The public import path stays the same.
+
+## [v0.4.1] — 2026-12-30
 
 TLS hardening and reliability fixes since v0.4.0. All changes pass `go vet`,
 `gofmt`, and `go test -race -count=1 ./...`.
@@ -118,4 +123,5 @@ pass `go vet`, `gofmt`, and `go test -race -count=1 ./...`.
   verification scope (as noted in audit.md).
 
 [v0.4.0]: https://github.com/kaliumsoft/Kalium3270/compare/v0.3.1...v0.4.0
+[v0.4.2]: https://github.com/kaliumsoft/Kalium3270/compare/v0.4.1...v0.4.2
 [v0.4.1]: https://github.com/kaliumsoft/Kalium3270/compare/v0.4.0...v0.4.1

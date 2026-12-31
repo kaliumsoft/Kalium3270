@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -135,7 +136,7 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Model == 0 {
 		cfg.Model = 2
 	}
-	if cfg.CCSID != 0 && (pages[cfg.CCSID] == nil || cfg.CodePage != nil || cfg.Printer != nil) {
+	if cfg.CCSID != 0 && (codepage.Mixed[cfg.CCSID] == nil || cfg.CodePage != nil || cfg.Printer != nil) {
 		return fail(fmt.Errorf("kalium3270: invalid display CCSID %d or conflicting CodePage/Printer", cfg.CCSID))
 	}
 	if cfg.CodePage == nil {
@@ -233,7 +234,7 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Printer != nil {
 		s.printer = newPrinter(*cfg.Printer, cfg.CodePage)
 	}
-	s.screen.page = pages[cfg.CCSID]
+	s.screen.page = codepage.Mixed[cfg.CCSID]
 	s.screen.nullSpace = cfg.NullSpace
 	go s.run()
 	select {

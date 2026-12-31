@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 )
 
 // ErrTransferActive prevents terminal input or a second transfer from corrupting an active transfer.
@@ -336,7 +338,7 @@ func (t *Transfer) readData(limit int) ([]byte, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: %U", ErrUnmappable, r)
 			}
-			b = transferASCII[e]
+			b = codepage.TransferASCII[e]
 		}
 		t.pending = append(t.pending, b)
 	}
@@ -357,7 +359,7 @@ func (t *Transfer) writeData(data []byte) error {
 			if b == 0xff {
 				r = 0x9f
 			} else if b >= 0x20 && !(b >= 0x80 && b < 0x9f) {
-				r = t.s.screen.cp.DecodeByte(transferEBCDIC[b])
+				r = t.s.screen.cp.DecodeByte(codepage.TransferEBCDIC[b])
 			}
 			text = utf8.AppendRune(text, r)
 		}

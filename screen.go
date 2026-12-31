@@ -5,6 +5,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -148,7 +149,7 @@ type screen struct {
 	validation               bool
 	formatted                bool // any field attribute present in the buffer
 	resume                   int  // deferred trigger cursor plus one
-	page                     *mixedPage
+	page                     *codepage.MixedPage
 	cp                       *charmap.Charmap
 	buf                      []cell
 	rows, cols               int
@@ -259,12 +260,43 @@ func (s *screen) resetMDT(unprotectedOnly bool) {
 	}
 }
 
+func (s *screen) characterSetID() uint32 {
+	if s.page != nil {
+		return s.page.SingleID
+	}
+	switch s.cp {
+	case charmap.CodePage037:
+		return 0x02b90025
+	case charmap.CodePage1047:
+		return 0x02b90417
+	case charmap.CodePage1140:
+		return 0x02b70474
+	}
+	return 0 // Unknown code pages must not advertise an incorrect CGCSGID.
+}
+
+func (s *screen) encode(r rune) (cell, bool) {
+	if s.page != nil {
+		if b, ok := s.page.Encode[r]; ok && b <= 255 {
+			return cell{ch: byte(b)}, true
+		}
+	} else if b, ok := s.cp.EncodeRune(r); ok && b >= 0x40 {
+		return cell{ch: b}, true
+	}
+	for b, v := range codepage.Graphic {
+		if v == r && v != 0 {
+			return cell{ch: byte(b), ge: true}, true
+		}
+	}
+	return cell{}, false
+}
+
 func (s *screen) decode(c cell) rune {
 	switch {
 	case c.rune != 0:
 		return c.rune
 	case (c.ge || c.cs == 0xf1) && c.ch >= 0x40:
-		if r := geRunes[c.ch]; r != 0 {
+		if r := codepage.Graphic[c.ch]; r != 0 {
 			return r
 		}
 		return '?'
@@ -277,7 +309,7 @@ func (s *screen) decode(c cell) rune {
 	}
 	// The host is untrusted: control characters must never reach a renderer.
 	if s.page != nil {
-		return s.page.decode(uint16(c.ch))
+		return s.page.Decode(uint16(c.ch))
 	}
 	if r := s.cp.DecodeByte(c.ch); !unicode.IsControl(r) {
 		return r
@@ -352,13 +384,13 @@ func (s *screen) snapshot() Screen {
 			switch c.pair {
 			case DBCSLead:
 				if s.page != nil && s.buf[s.inc(i)].pair == DBCSTrail {
-					o.Rune = s.page.decode(uint16(c.ch)<<8 | uint16(s.buf[s.inc(i)].ch))
+					o.Rune = s.page.Decode(uint16(c.ch)<<8 | uint16(s.buf[s.inc(i)].ch))
 				}
 			case DBCSTrail:
 			default:
 				o.Rune = s.decode(c)
 			}
-			o.Underline = c.pair == SingleByte && (c.ge || c.cs == 0xf1) && aplUnderlined(c.ch)
+			o.Underline = c.pair == SingleByte && (c.ge || c.cs == 0xf1) && codepage.APLUnderlined(c.ch)
 		}
 	}
 	return out

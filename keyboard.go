@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 )
 
 // Errors returned by keyboard actions.
@@ -81,10 +83,10 @@ func (s *screen) typeText(text string) error {
 		}
 		c, ok := s.encode(r)
 		if underlined {
-			c, ok = cell{ch: aplLetter(r), ge: true}, true
+			c, ok = cell{ch: codepage.APLLetter(r), ge: true}, true
 		}
-		if !underlined && s.page != nil && s.page.encode[r] > 255 {
-			if err := s.putWide(s.page.encode[r]); err != nil {
+		if !underlined && s.page != nil && s.page.Encode[r] > 255 {
+			if err := s.putWide(s.page.Encode[r]); err != nil {
 				return err
 			}
 			continue
