@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -16,7 +17,7 @@ func TestMixedPages(t *testing.T) {
 		{930, "日", 0x45, 0x62}, {939, "日", 0x45, 0x62}, {933, "한", 0xd0, 0x65}, {935, "中", 0x5b, 0xcf}, {937, "中", 0x4c, 0x84},
 	} {
 		s := newScreen(2, charmap.CodePage037)
-		s.page = pages[tc.id]
+		s.page = codepage.Mixed[tc.id]
 		data := []byte{cmdEW, 2, orderSF, 0, orderIC, so, tc.a, tc.b, si, 0xc1}
 		if _, err := s.apply(data); err != nil {
 			t.Fatal(tc.id, err)

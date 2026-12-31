@@ -2,6 +2,7 @@ package kalium3270
 
 import (
 	"bytes"
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 	"golang.org/x/text/encoding/charmap"
 	"testing"
 )
@@ -147,7 +148,7 @@ func FuzzViewport(f *testing.F) {
 	f.Add([]byte{0, 10, sfCreate, 0, 0, 0, 0, 1, 0, 1}, []byte{0, 7, sfOutbound3270, 0, cmdW, 2, orderIC})
 	f.Fuzz(func(t *testing.T, a, b []byte) {
 		s := &Session{screen: newScreen(2, charmap.CodePage037)}
-		s.screen.page = pages[930]
+		s.screen.page = codepage.Mixed[930]
 		for _, field := range [][]byte{a, b} {
 			if len(field) < 3 || len(field) > 4096 {
 				continue

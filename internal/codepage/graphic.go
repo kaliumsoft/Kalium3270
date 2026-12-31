@@ -1,9 +1,7 @@
-package kalium3270
-
-import "golang.org/x/text/encoding/charmap"
+package codepage
 
 // Graphic escape characters: IBM CP310 (3179 APL2), indexed by host byte.
-var geRunes = [256]rune{
+var Graphic = [256]rune{
 	0x40: 0x20,
 	0x41: 'A', 0x42: 'B', 0x43: 'C', 0x44: 'D', 0x45: 'E', 0x46: 'F', 0x47: 'G', 0x48: 'H', 0x49: 'I',
 	0x51: 'J', 0x52: 'K', 0x53: 'L', 0x54: 'M', 0x55: 'N', 0x56: 'O', 0x57: 'P', 0x58: 'Q', 0x59: 'R',
@@ -44,11 +42,11 @@ var geRunes = [256]rune{
 	0xfc: 0x2359, 0xfd: 0x235f, 0xfe: 0x234e,
 }
 
-func aplUnderlined(b byte) bool {
+func APLUnderlined(b byte) bool {
 	return b >= 0x41 && b <= 0x49 || b >= 0x51 && b <= 0x59 || b >= 0x62 && b <= 0x69
 }
 
-func aplLetter(r rune) byte {
+func APLLetter(r rune) byte {
 	switch {
 	case r <= 'I':
 		return byte(r-'A') + 0x41
@@ -57,35 +55,4 @@ func aplLetter(r rune) byte {
 	default:
 		return byte(r-'S') + 0x62
 	}
-}
-
-func (s *screen) characterSetID() uint32 {
-	if s.page != nil {
-		return s.page.singleID
-	}
-	switch s.cp {
-	case charmap.CodePage037:
-		return 0x02b90025
-	case charmap.CodePage1047:
-		return 0x02b90417
-	case charmap.CodePage1140:
-		return 0x02b70474
-	}
-	return 0 // Unknown code pages must not advertise an incorrect CGCSGID.
-}
-
-func (s *screen) encode(r rune) (cell, bool) {
-	if s.page != nil {
-		if b, ok := s.page.encode[r]; ok && b <= 255 {
-			return cell{ch: byte(b)}, true
-		}
-	} else if b, ok := s.cp.EncodeRune(r); ok && b >= 0x40 {
-		return cell{ch: b}, true
-	}
-	for b, v := range geRunes {
-		if v == r && v != 0 {
-			return cell{ch: byte(b), ge: true}, true
-		}
-	}
-	return cell{}, false
 }

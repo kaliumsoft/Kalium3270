@@ -1,5 +1,7 @@
 package kalium3270
 
+import "github.com/kaliumsoft/Kalium3270/internal/codepage"
+
 func (p *printerState) scs(data []byte) error {
 	data = append(p.pending, data...)
 	p.pending = nil
@@ -84,7 +86,7 @@ func (p *printerState) scs(data []byte) error {
 				}
 			}
 		case 0x08:
-			r := geRunes[d[1]]
+			r := codepage.Graphic[d[1]]
 			if r == 0 {
 				r = '?'
 			}
@@ -116,7 +118,7 @@ func (p *printerState) scs(data []byte) error {
 			r := ' '
 			if b >= 0x40 {
 				if p.charset == 0xf1 {
-					r = geRunes[b]
+					r = codepage.Graphic[b]
 					if r == 0 {
 						r = '?'
 					}

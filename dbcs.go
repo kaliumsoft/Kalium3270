@@ -3,8 +3,6 @@ package kalium3270
 import (
 	"encoding/binary"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // DBCSState describes a host address within a double-byte glyph.
@@ -15,44 +13,6 @@ const (
 	DBCSLead
 	DBCSTrail
 )
-
-type mixedPage struct {
-	singleID, doubleID uint32
-	chars              [65536]rune
-	encode             map[rune]uint16
-}
-
-func mixed(single, double uint32, table string) *mixedPage {
-	p := &mixedPage{singleID: single, doubleID: double, encode: make(map[rune]uint16)}
-	for len(table) > 0 {
-		b := uint16(table[0])<<8 | uint16(table[1])
-		r := rune(table[2])<<8 | rune(table[3])
-		p.chars[b] = r
-		if table[4] == 0 {
-			p.encode[r] = b
-		}
-		table = table[5:]
-	}
-	return p
-}
-
-var pages = map[int]*mixedPage{
-	930: mixed(0x04940122, 0x0172012c, table930),
-	939: mixed(0x04940403, 0x0172012c, table939),
-	933: mixed(0x04950341, 0x03a60342, table933),
-	935: mixed(0x04960344, 0x04380345, table935),
-	937: mixed(0x04970025, 0x03a70343, table937),
-}
-
-func (p *mixedPage) decode(b uint16) rune {
-	if b == 0 {
-		return ' '
-	}
-	if r := p.chars[b]; r != 0 && !unicode.IsControl(r) {
-		return r
-	}
-	return utf8.RuneError
-}
 
 // DisplayText omits the second host position of each double-byte character.
 func (s Screen) DisplayText() string {
@@ -70,9 +30,9 @@ func (s Screen) DisplayText() string {
 
 func (s *screen) charsetReply() []byte {
 	out := []byte{0x8e, 0, 9, 12, 0, 0, 0, 0, 11}
-	out = binary.BigEndian.AppendUint32(append(out, 0, 0, 0, 0, 0, 0, 0), s.page.singleID)
+	out = binary.BigEndian.AppendUint32(append(out, 0, 0, 0, 0, 0, 0, 0), s.page.SingleID)
 	out = append(out, 1, 0, 0xf1, 0, 0, 0, 0, 3, 0xc3, 1, 0x36)
-	return binary.BigEndian.AppendUint32(append(out, 0x80, 0x20, 0xf8, 18, 12, 0x41, 0x7f), s.page.doubleID)
+	return binary.BigEndian.AppendUint32(append(out, 0x80, 0x20, 0xf8, 18, 12, 0x41, 0x7f), s.page.DoubleID)
 }
 
 const (

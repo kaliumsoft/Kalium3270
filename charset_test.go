@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
+	"github.com/kaliumsoft/Kalium3270/internal/codepage"
 	"golang.org/x/text/encoding/charmap"
 )
 
@@ -46,7 +47,7 @@ func TestGraphicCharacters(t *testing.T) {
 		t.Fatalf("APL wire %x", wire)
 	}
 	// Every defined graphic character has a display mapping and can be entered.
-	for b, r := range geRunes {
+	for b, r := range codepage.Graphic {
 		if r == 0 {
 			continue
 		}
